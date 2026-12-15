@@ -1,3 +1,5 @@
+import { getOfflineDistrictName } from './placeResolver.js';
+
 const ARABIC_DIGIT_MAP = {
   '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
   '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
@@ -453,6 +455,7 @@ export function getDayStops(compactTimeline, cfg, dateStr, liveCheckins = []) {
       : null;
   const homeRad = cfg.home?.radius_m ?? 350;
   const exclusions = cfg.personal_exclusions || [];
+  const savedPlaces = cfg.saved_places || [];
   const mainOffice = getMainOffice(cfg);
   const allActiveLocs = (cfg.locations || []).filter((l) => l.active !== false);
 
@@ -471,7 +474,9 @@ export function getDayStops(compactTimeline, cfg, dateStr, liveCheckins = []) {
     const pt = [v.lat, v.lon];
 
     let category = 'unknown';
-    let label = 'موقع آخر (اضغط للعرض على الخريطة)';
+    let label = 'موقع آخر';
+    let savedPlaceHit = null;
+    let offlineDistrict = null;
     let matchedRadius = null;
     let matchedDist = null;
 
@@ -501,6 +506,22 @@ export function getDayStops(compactTimeline, cfg, dateStr, liveCheckins = []) {
           label = brHit.name;
           matchedDist = Math.round(haversineMeters(pt, [brHit.lat, brHit.lon]));
           matchedRadius = brHit.radius_m;
+        } else {
+          // Check employee's private encrypted place dictionary (manual labels take priority over OSM cache)
+          const manualHit = savedPlaces.find(
+            (sp) => sp.source === 'manual' && haversineMeters(pt, [sp.lat, sp.lon]) <= (sp.radius_m || 150)
+          );
+          const osmHit = !manualHit
+            ? savedPlaces.find((sp) => haversineMeters(pt, [sp.lat, sp.lon]) <= (sp.radius_m || 120))
+            : null;
+          savedPlaceHit = manualHit || osmHit || null;
+          offlineDistrict = getOfflineDistrictName(v.lat, v.lon);
+          if (savedPlaceHit) {
+            category = 'saved';
+            label = savedPlaceHit.name;
+          } else if (offlineDistrict) {
+            label = `نطاق ${offlineDistrict}`;
+          }
         }
       }
     }
@@ -520,6 +541,8 @@ export function getDayStops(compactTimeline, cfg, dateStr, liveCheckins = []) {
       lon: v.lon,
       category,
       label,
+      savedPlaceSource: savedPlaceHit?.source || null,
+      offlineDistrict,
       matchedDist,
       matchedRadius,
       nearestBranch: nearest ? { name: nearest.name, dist: nearest.dist, radius_m: nearest.radius_m } : null,

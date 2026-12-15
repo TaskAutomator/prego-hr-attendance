@@ -20,6 +20,7 @@ export const DEFAULT_CONFIG = {
     auto_detect_from_timeline: true,
   },
   personal_exclusions: [],
+  saved_places: [],
   locations: [
     { id: 'OBOUR', name: 'عمارات العبور', lat: 30.0784438, lon: 31.3124108, radius_m: 400, active: true, kind: 'office' },
     { id: 'MATHAN', name: 'الألف مصنع بالتجمع (مصنع الصفا)', lat: 29.97264, lon: 31.49806, radius_m: 500, active: true, kind: 'factory' },

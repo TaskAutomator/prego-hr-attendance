@@ -29,6 +29,7 @@ import {
   todayIso,
   getMainOffice,
   decodeTeamConfig,
+  haversineMeters,
 } from './utils/timelineEngine';
 import {
   saveEncryptedSlice,
@@ -337,6 +338,31 @@ export default function App() {
       ],
     });
     showToast(`تم استبعاد "${name}" كمكان شخصي (مشفّر محليًا فقط)`);
+  };
+
+  const handleSavePlaceLabel = ({ name, lat, lon, radius_m = 120, source = 'manual' }) => {
+    setCfg((prev) => {
+      const existing = prev.saved_places || [];
+      const filtered = existing.filter((p) => haversineMeters([p.lat, p.lon], [lat, lon]) > 100);
+      const next = {
+        ...prev,
+        saved_places: [
+          {
+            id: 'PL_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+            name,
+            lat,
+            lon,
+            radius_m,
+            source,
+          },
+          ...filtered,
+        ].slice(0, 500),
+      };
+      if (session) {
+        saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedConfig', next).catch(() => {});
+      }
+      return next;
+    });
   };
 
   const handleExportExcel = async (concise) => {
@@ -1164,10 +1190,12 @@ export default function App() {
           records={records}
           onQuickAddBranch={handleQuickAddBranch}
           onQuickAddExclusion={handleQuickAddExclusion}
+          onSavePlaceLabel={handleSavePlaceLabel}
           onOpenEditDay={(rec) => {
             setRouteModal(null);
             setEditingRecord(rec);
           }}
+          onToast={showToast}
           onClose={() => setRouteModal(null)}
         />
       )}
