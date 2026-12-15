@@ -1,5 +1,12 @@
 {
   "name": "prego-hr-attendance",
   "compatibility_date": "2026-12-15",
-  "pages_build_output_dir": "./dist"
+  "pages_build_output_dir": "./dist",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "prego-hr-vault-db",
+      "database_id": "49996215-ccce-46d6-9413-b3485e782239"
+    }
+  ]
 }

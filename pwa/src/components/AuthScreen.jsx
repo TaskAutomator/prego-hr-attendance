@@ -10,8 +10,9 @@ import {
   AlertCircle,
   Loader2,
   Users,
-  Database,
+  Cloud,
   Fingerprint,
+  Ticket,
 } from 'lucide-react';
 import {
   listAccounts,
@@ -31,6 +32,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
   const [bioSupported, setBioSupported] = useState(false);
 
   // Form states
+  const [inviteCode, setInviteCode] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -51,14 +53,13 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
     listAccounts()
       .then((list) => {
         setAccounts(list);
-        if (list.length === 0) {
-          setMode('register');
-        } else {
-          setMode('login');
+        if (list.length > 0) {
           setUsername(list[0].displayUsername);
         }
+        // Default to 'login' so users on a 2nd device (PC/phone) can sign in right away
+        setMode('login');
       })
-      .catch(() => setMode('register'))
+      .catch(() => setMode('login'))
       .finally(() => setLoadingList(false));
   }, []);
 
@@ -95,6 +96,9 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         setPassword('');
         onAuthenticated(session);
       } else {
+        if (!inviteCode.trim()) {
+          throw new Error('أدخل كود دعوة الشركة المطلوب لإنشاء الحساب');
+        }
         if (!strength.valid) {
           throw new Error('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
         }
@@ -102,6 +106,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
           throw new Error('كلمتا المرور غير متطابقتين');
         }
         const session = await registerAccount({
+          inviteCode: inviteCode.trim(),
           username,
           password,
           employeeName,
@@ -132,7 +137,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
           </div>
           <h1 className="text-xl font-extrabold">نظام الحضور والمأموريات المشفّر</h1>
           <p className="text-xs text-sky-200/90">
-            حساب منفصل وخزنة مشفّرة (AES-256-GCM) لكل موظف — لا يتم رفع ملف الـ JSON لأي سيرفر
+            حساب موحّد ومزامنة مشفّرة (Zero-Knowledge AES-256) بين الموبايل والكمبيوتر
           </p>
         </div>
 
@@ -190,7 +195,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                 {mode === 'login' && accounts.length > 0 && (
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-bold text-slate-500">
-                      حسابات الموظفين المحفوظة على هذا الجهاز ({accounts.length})
+                      حسابات محفوظة على هذا الجهاز ({accounts.length})
                     </label>
                     <div className="flex flex-wrap gap-1.5">
                       {accounts.map((acc) => {
@@ -243,8 +248,26 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                 )}
 
                 {mode === 'login' && accounts.length === 0 && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs text-amber-900">
-                    لا يوجد حساب محفوظ على هذا الجهاز بعد — اضغط <strong>حساب موظف جديد</strong> لإنشاء خزنتك المشفّرة في 15 ثانية.
+                  <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3 text-xs text-sky-900 leading-relaxed">
+                    لو أنشأت حسابك على موبايلك أو جهاز آخر، أدخل اسم المستخدم وكلمة المرور هنا للمزامنة الفورية — أو اضغط <strong>حساب موظف جديد</strong> لأول مرة.
+                  </div>
+                )}
+
+                {mode === 'register' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Ticket className="w-3.5 h-3.5 text-amber-600" />
+                      كود دعوة الشركة (مطلوب لإنشاء الحساب فقط)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      placeholder="اطلبه من المسؤول (مثال: PREGO2026)"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/40 text-sm font-bold uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                      dir="ltr"
+                    />
                   </div>
                 )}
 
@@ -257,7 +280,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="مثال: ahmed أو 105"
+                    placeholder="مثال: helal أو 105"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-navy/30"
                   />
                 </div>
@@ -336,7 +359,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                       </div>
                       <div className="text-[11px] text-slate-500 flex justify-between">
                         <span>قوة كلمة المرور: <strong>{strength.label}</strong></span>
-                        <span>تُستخدم لتشفير ملف الـ JSON</span>
+                        <span>مفتاح التشفير لا يُرسل للسيرفر</span>
                       </div>
                     </div>
                   )}
@@ -366,7 +389,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                     className="mt-0.5 w-4 h-4 accent-navy shrink-0"
                   />
                   <div className="text-[11px] text-slate-700 leading-relaxed">
-                    <span className="font-extrabold text-navy">تذكرني على هذا الجهاز</span> (دخول مباشر بدون إعادة كتابة كلمة المرور — يحفظ مفتاحًا غير قابل للاستخراج فقط).
+                    <span className="font-extrabold text-navy">تذكرني على هذا الجهاز</span> (دخول مباشر بدون إعادة كتابة كلمة المرور).
                   </div>
                 </label>
 
@@ -379,7 +402,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                       className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
                     />
                     <span className="text-[11px] text-emerald-900 font-semibold leading-relaxed">
-                      نقل بياناتي المحفوظة سابقًا على هذا الجهاز إلى الخزنة المشفّرة ومسح النسخة غير المشفّرة تلقائيًا.
+                      نقل بياناتي المحفوظة سابقًا على هذا الجهاز إلى الخزنة المشفّرة ومزامنتها تلقائيًا.
                     </span>
                   </label>
                 )}
@@ -399,7 +422,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   {busy ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      جاري اشتقاق مفتاح التشفير...
+                      جاري التحقق وفك التشفير...
                     </>
                   ) : mode === 'login' ? (
                     <>
@@ -421,19 +444,19 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         {/* Security Assurance Footer */}
         <div className="grid grid-cols-3 gap-2 text-center text-[10px] text-slate-300">
           <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Fingerprint className="w-4 h-4 mx-auto text-emerald-400" />
-            <div className="font-bold text-white">بصمة وAES-256</div>
-            <div>فتح سريع وآمن</div>
+            <Cloud className="w-4 h-4 mx-auto text-sky-400" />
+            <div className="font-bold text-white">مزامنة الأجهزة</div>
+            <div>موبايل + كمبيوتر</div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Database className="w-4 h-4 mx-auto text-sky-400" />
-            <div className="font-bold text-white">حماية الـ JSON</div>
-            <div>لا يغادر موبايلك</div>
+            <ShieldCheck className="w-4 h-4 mx-auto text-emerald-400" />
+            <div className="font-bold text-white">تشفير AES-256</div>
+            <div>Zero-Knowledge</div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Users className="w-4 h-4 mx-auto text-violet-400" />
-            <div className="font-bold text-white">عزل الحسابات</div>
-            <div>خزنة لكل موظف</div>
+            <Fingerprint className="w-4 h-4 mx-auto text-violet-400" />
+            <div className="font-bold text-white">بصمة + كود دعوة</div>
+            <div>دخول محمي وسريع</div>
           </div>
         </div>
       </div>

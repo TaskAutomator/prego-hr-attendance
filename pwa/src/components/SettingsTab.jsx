@@ -23,6 +23,8 @@ import {
   Loader2,
   AlertTriangle,
   Fingerprint,
+  Cloud,
+  RefreshCw,
 } from 'lucide-react';
 import { isBiometricAvailable } from '../utils/biometricAuth';
 import {
@@ -44,8 +46,10 @@ export default function SettingsTab({
   compactTimeline,
   account,
   remembered,
+  syncStatus,
   onUpdateCfg,
   onToast,
+  onSyncNow,
   onToggleBiometric,
   onToggleRememberMe,
   onChangePassword,
@@ -502,8 +506,39 @@ export default function SettingsTab({
         </div>
 
         <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-2.5 text-[11px] text-emerald-900 space-y-1">
-          <div>• ملف الـ Timeline والإعدادات محفوظان <strong>مشفّرين بالكامل</strong> داخل خزنة مستقلة لحسابك فقط.</div>
-          <div>• سياسة CSP تمنع أي كود من إرسال بياناتك لأي سيرفر خارجي (`connect-src &apos;self&apos;`).</div>
+          <div>• ملف الـ Timeline والإعدادات محفوظان <strong>مشفّرين بالكامل</strong> (`AES-256-GCM`) قبل الرفع — حتى السيرفر نفسه لا يمكنه قراءتها بدون كلمة مرورك.</div>
+          <div>• يمكنك الدخول بنفس الحساب من الموبايل والكمبيوتر معًا مع مزامنة تلقائية.</div>
+        </div>
+
+        {/* Cloud Sync Status & Manual Sync Button */}
+        <div className="flex items-center justify-between gap-2 bg-sky-50 rounded-xl p-3 border border-sky-200">
+          <div className="flex items-start gap-2 min-w-0">
+            <Cloud className={`w-5 h-5 shrink-0 mt-0.5 ${syncStatus === 'synced' ? 'text-emerald-600' : syncStatus === 'syncing' ? 'text-sky-600' : 'text-amber-600'}`} />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-navy">
+                المزامنة السحابية المشفّرة ({syncStatus === 'synced' ? 'مُحدّثة ✓' : syncStatus === 'syncing' ? 'جاري المزامنة...' : 'وضع محلي'})
+              </div>
+              <div className="text-[10px] text-slate-600">
+                تزامن خزنتك المشفّرة تلقائيًا بين الموبايل والكمبيوتر
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncStatus === 'syncing' || secBusy}
+            onClick={async () => {
+              setSecBusy(true);
+              try {
+                await onSyncNow();
+              } finally {
+                setSecBusy(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-xl bg-navy hover:bg-navy-dark text-white text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+            مزامنة الآن
+          </button>
         </div>
 
         {/* Biometric Login Toggle */}

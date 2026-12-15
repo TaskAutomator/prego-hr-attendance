@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   MapPin,
   Loader2,
+  Cloud,
 } from 'lucide-react';
 import {
   extractCompactTimeline,
@@ -42,6 +43,9 @@ import {
   clearRememberedSession,
   enableBiometricForAccount,
   disableBiometricForAccount,
+  pullCloudVault,
+  pushFullVaultToCloud,
+  refreshCloudCookieSilently,
 } from './utils/vaultStorage';
 import {
   safeJsonParse,
@@ -70,6 +74,7 @@ const MAX_TIMELINE_BYTES = 150 * 1024 * 1024; // 150 MB guard
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [session, setSession] = useState(null); // { account, aesKey, remembered }
+  const [syncStatus, setSyncStatus] = useState('synced'); // 'synced' | 'syncing' | 'offline'
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [cfg, setCfg] = useState(() => structuredClone(DEFAULT_CONFIG));
@@ -119,13 +124,23 @@ export default function App() {
   useEffect(() => {
     let active = true;
     restoreRememberedSession()
-      .then((res) => {
-        if (active && res) {
-          setCfg(res.data.cfg);
-          setCheckins(res.data.checkins);
-          setRange(res.data.range);
-          setCompactTimeline(res.data.compactTimeline);
-          setSession({ account: res.account, aesKey: res.aesKey, remembered: true });
+      .then(async (res) => {
+        if (!active || !res) return;
+        setCfg(res.data.cfg);
+        setCheckins(res.data.checkins);
+        setRange(res.data.range);
+        setCompactTimeline(res.data.compactTimeline);
+        setSession({ account: res.account, aesKey: res.aesKey, remembered: true });
+        setSyncStatus('syncing');
+        const pulled = await pullCloudVault(res.account.usernameKey, res.aesKey);
+        if (active && pulled) {
+          setCfg(pulled.data.cfg);
+          setCheckins(pulled.data.checkins);
+          setRange(pulled.data.range);
+          setCompactTimeline(pulled.data.compactTimeline);
+          setSyncStatus('synced');
+        } else if (active) {
+          setSyncStatus('offline');
         }
       })
       .finally(() => {
@@ -189,15 +204,61 @@ export default function App() {
     };
   }, [session, lockVault]);
 
-  const handleAuthenticated = ({ account, aesKey, remembered, data }) => {
+  const handleAuthenticated = async ({ account, aesKey, remembered, cloudSynced, cloudVerifier, data }) => {
     setCfg(data.cfg);
     setCheckins(data.checkins);
     setRange(data.range);
     setCompactTimeline(data.compactTimeline);
     setSession({ account, aesKey, remembered: Boolean(remembered) });
+    setSyncStatus(cloudSynced ? 'synced' : 'offline');
     setActiveTab('dashboard');
     lastActivityRef.current = Date.now();
-    showToast(`مرحبًا ${account.employeeLabel} — تم فتح خزنتك المشفّرة`);
+    showToast(
+      cloudSynced
+        ? `مرحبًا ${account.employeeLabel} — تمت المزامنة وفك التشفير`
+        : `مرحبًا ${account.employeeLabel} — تم فتح خزنتك المحلية`
+    );
+
+    if (cloudVerifier) {
+      const ok = await refreshCloudCookieSilently(account.displayUsername, cloudVerifier);
+      if (ok) {
+        const pulled = await pullCloudVault(account.usernameKey, aesKey);
+        if (pulled) {
+          setCfg(pulled.data.cfg);
+          setCheckins(pulled.data.checkins);
+          setRange(pulled.data.range);
+          setCompactTimeline(pulled.data.compactTimeline);
+          setSyncStatus('synced');
+        }
+      }
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (!session) return;
+    setSyncStatus('syncing');
+    const pulled = await pullCloudVault(session.account.usernameKey, session.aesKey);
+    if (pulled) {
+      setCfg(pulled.data.cfg);
+      setCheckins(pulled.data.checkins);
+      setRange(pulled.data.range);
+      setCompactTimeline(pulled.data.compactTimeline);
+      setSyncStatus('synced');
+      showToast('تمت مزامنة خزنتك المشفّرة من السحابة بنجاح ✓');
+      return;
+    }
+    try {
+      await pushFullVaultToCloud(
+        session.aesKey,
+        { cfg, checkins, range, compactTimeline },
+        { employeeLabel: cfg.employee?.name || session.account.displayUsername }
+      );
+      setSyncStatus('synced');
+      showToast('تم رفع ومزامنة خزنتك المشفّرة بنجاح ✓');
+    } catch {
+      setSyncStatus('offline');
+      showToast('تعذرت المزامنة — أعد تسجيل الدخول بكلمة المرور أو تحقق من الإنترنت', 'error');
+    }
   };
 
   const updateCfg = (next) => {
@@ -207,16 +268,24 @@ export default function App() {
       if (nextLabel !== session.account.employeeLabel) {
         setSession((s) => (s ? { ...s, account: { ...s.account, employeeLabel: nextLabel } } : null));
       }
+      setSyncStatus('syncing');
       saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedConfig', next, {
         employeeLabel: nextLabel,
-      }).catch(() => showToast('تعذر حفظ الإعدادات المشفّرة', 'error'));
+      })
+        .then((r) => setSyncStatus(r.synced ? 'synced' : 'offline'))
+        .catch(() => {
+          setSyncStatus('offline');
+          showToast('تعذر حفظ الإعدادات المشفّرة', 'error');
+        });
     }
   };
 
   const updateRange = (next) => {
     setRange(next);
     if (session) {
-      saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedRange', next).catch(() => {});
+      saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedRange', next)
+        .then((r) => setSyncStatus(r.synced ? 'synced' : 'offline'))
+        .catch(() => {});
     }
   };
 
@@ -560,10 +629,15 @@ export default function App() {
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
               <span className="truncate">{empName}</span>
             </h1>
-            <p className="text-[11px] text-sky-200 truncate">
-              {compactTimeline
-                ? `خزنة مشفّرة (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
-                : 'خزنة مشفّرة AES-256 — ارفع الـ Timeline أو سجل بالـ GPS'}
+            <p className="text-[11px] text-sky-200 truncate flex items-center gap-1">
+              <Cloud className={`w-3 h-3 shrink-0 ${syncStatus === 'synced' ? 'text-emerald-300' : syncStatus === 'syncing' ? 'text-sky-300' : 'text-amber-300'}`} />
+              <span className="truncate">
+                {compactTimeline
+                  ? `متزامن مشفّر (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
+                  : syncStatus === 'synced'
+                  ? 'متزامن مشفّر AES-256 — ارفع الـ Timeline أو GPS'
+                  : 'وضع محلي مشفّر — ارفع الـ Timeline أو سجل بالـ GPS'}
+              </span>
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1124,8 +1198,10 @@ export default function App() {
             compactTimeline={compactTimeline}
             account={session.account}
             remembered={session.remembered}
+            syncStatus={syncStatus}
             onUpdateCfg={updateCfg}
             onToast={showToast}
+            onSyncNow={handleSyncNow}
             onToggleBiometric={handleToggleBiometric}
             onToggleRememberMe={handleToggleRememberMe}
             onChangePassword={handleChangePassword}

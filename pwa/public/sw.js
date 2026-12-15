@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prego-hr-pwa-v8';
+const CACHE_NAME = 'prego-hr-pwa-v9';
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -19,6 +19,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Network-first for HTML navigations so security updates take effect immediately
   if (event.request.mode === 'navigate' || url.pathname.endsWith('/index.html')) {

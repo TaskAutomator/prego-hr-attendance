@@ -14,6 +14,17 @@ import {
   registerBiometricCredential,
   verifyBiometricCredential,
 } from './biometricAuth.js';
+import {
+  cloudGetAuthParams,
+  cloudRegister,
+  cloudLogin,
+  cloudLogout,
+  cloudFetchVault,
+  cloudSaveSlice,
+  cloudSaveFullVault,
+  cloudChangePassword,
+  cloudDeleteAccount,
+} from './cloudApi.js';
 
 const VAULT_DB_NAME = 'PregoSecureVaultDB';
 const VAULT_DB_VER = 2;
@@ -205,8 +216,7 @@ export async function purgeLegacyUnencryptedData() {
   }
 }
 
-async function decryptFullVault(db, account, aesKey) {
-  const vault = await idbGet(db, VAULTS_STORE, account.usernameKey);
+async function decryptVaultEnvelopes(vault, aesKey) {
   const cfg = mergeWithDefaultConfig(vault?.encryptedConfig ? await decryptJson(aesKey, vault.encryptedConfig) : null);
   const checkins = (vault?.encryptedCheckins ? await decryptJson(aesKey, vault.encryptedCheckins) : []) || [];
   const range = (vault?.encryptedRange ? await decryptJson(aesKey, vault.encryptedRange) : null) || {
@@ -214,17 +224,22 @@ async function decryptFullVault(db, account, aesKey) {
     end: todayIso(),
   };
   const compactTimeline = vault?.encryptedTimeline ? await decryptJson(aesKey, vault.encryptedTimeline) : null;
+  return { cfg, checkins, range, compactTimeline };
+}
 
+async function decryptFullVault(db, account, aesKey) {
+  const vault = await idbGet(db, VAULTS_STORE, account.usernameKey);
+  const data = await decryptVaultEnvelopes(vault, aesKey);
   return {
     account: {
       usernameKey: account.usernameKey,
       displayUsername: account.displayUsername,
-      employeeLabel: cfg.employee?.name || account.employeeLabel || account.displayUsername,
+      employeeLabel: data.cfg.employee?.name || account.employeeLabel || account.displayUsername,
       autoLockMin: account.autoLockMin ?? 15,
       biometricEnabled: Boolean(account.biometricEnabled),
     },
     aesKey,
-    data: { cfg, checkins, range, compactTimeline },
+    data,
   };
 }
 
@@ -247,6 +262,7 @@ export async function listAccounts() {
 }
 
 export async function registerAccount({
+  inviteCode = '',
   username,
   password,
   employeeName = '',
@@ -262,40 +278,61 @@ export async function registerAccount({
   }
 
   const usernameKey = normalizeUsername(username);
+
+  let initialCfg = structuredClone(DEFAULT_CONFIG);
+  let initialCheckins = [];
+  let initialRange = { start: '2026-09-24', end: todayIso() };
+  let initialTimeline = null;
+
+  if (importLegacy) {
+    const legacy = await readLegacyUnencryptedData();
+    if (legacy.cfg) initialCfg = legacy.cfg;
+    if (Array.isArray(legacy.checkins)) initialCheckins = legacy.checkins;
+    if (legacy.range?.start && legacy.range?.end) initialRange = legacy.range;
+    if (legacy.compactTimeline) initialTimeline = legacy.compactTimeline;
+  }
+
+  initialCfg.employee = {
+    name: employeeName.trim() || initialCfg.employee?.name || '',
+    code: employeeCode.trim() || initialCfg.employee?.code || '',
+    department: department.trim() || initialCfg.employee?.department || '',
+  };
+
+  const salt = randomBytes(SALT_BYTES);
+  const kdfSaltB64 = bytesToB64(salt);
+  const { aesKey, verifier, iterations } = await deriveKeyAndVerifier(password, salt);
+
+  const encryptedConfig = await encryptJson(aesKey, initialCfg);
+  const encryptedCheckins = await encryptJson(aesKey, initialCheckins);
+  const encryptedRange = await encryptJson(aesKey, initialRange);
+  const encryptedTimeline = initialTimeline ? await encryptJson(aesKey, initialTimeline) : null;
+
+  const employeeLabel = initialCfg.employee.name || username.trim();
+
+  // Register on Cloudflare D1 first (enforces Invite Code & global uniqueness)
+  await cloudRegister({
+    inviteCode: String(inviteCode || '').trim(),
+    username: username.trim(),
+    employeeLabel,
+    kdfSalt: kdfSaltB64,
+    kdfIterations: iterations,
+    clientVerifier: verifier,
+    initialVault: {
+      encryptedConfig,
+      encryptedCheckins,
+      encryptedRange,
+      encryptedTimeline,
+    },
+  });
+
+  // Persist local encrypted cache on this device too
   const db = await openVaultDB();
   try {
-    const existing = await idbGet(db, ACCOUNTS_STORE, usernameKey);
-    if (existing) {
-      throw new Error('اسم المستخدم موجود بالفعل على هذا الجهاز — سجّل الدخول أو اختر اسمًا آخر');
-    }
-
-    let initialCfg = structuredClone(DEFAULT_CONFIG);
-    let initialCheckins = [];
-    let initialRange = { start: '2026-09-24', end: todayIso() };
-    let initialTimeline = null;
-
-    if (importLegacy) {
-      const legacy = await readLegacyUnencryptedData();
-      if (legacy.cfg) initialCfg = legacy.cfg;
-      if (Array.isArray(legacy.checkins)) initialCheckins = legacy.checkins;
-      if (legacy.range?.start && legacy.range?.end) initialRange = legacy.range;
-      if (legacy.compactTimeline) initialTimeline = legacy.compactTimeline;
-    }
-
-    initialCfg.employee = {
-      name: employeeName.trim() || initialCfg.employee?.name || '',
-      code: employeeCode.trim() || initialCfg.employee?.code || '',
-      department: department.trim() || initialCfg.employee?.department || '',
-    };
-
-    const salt = randomBytes(SALT_BYTES);
-    const { aesKey, verifier, iterations } = await deriveKeyAndVerifier(password, salt);
-
     const accountRecord = {
       usernameKey,
       displayUsername: username.trim(),
-      employeeLabel: initialCfg.employee.name || username.trim(),
-      salt: bytesToB64(salt),
+      employeeLabel,
+      salt: kdfSaltB64,
       verifier,
       iterations,
       failedAttempts: 0,
@@ -307,10 +344,10 @@ export async function registerAccount({
 
     const vaultRecord = {
       usernameKey,
-      encryptedConfig: await encryptJson(aesKey, initialCfg),
-      encryptedCheckins: await encryptJson(aesKey, initialCheckins),
-      encryptedRange: await encryptJson(aesKey, initialRange),
-      encryptedTimeline: initialTimeline ? await encryptJson(aesKey, initialTimeline) : null,
+      encryptedConfig,
+      encryptedCheckins,
+      encryptedRange,
+      encryptedTimeline,
       updatedAt: new Date().toISOString(),
     };
 
@@ -321,7 +358,7 @@ export async function registerAccount({
       await idbPut(db, SESSIONS_STORE, {
         id: 'active',
         usernameKey,
-        aesKey, // non-extractable CryptoKey persisted safely by IndexedDB
+        aesKey,
         expiresAt: Date.now() + REMEMBER_TTL_MS,
       });
     } else {
@@ -342,6 +379,7 @@ export async function registerAccount({
       },
       aesKey,
       remembered: Boolean(rememberMe),
+      cloudSynced: true,
       data: {
         cfg: initialCfg,
         checkins: initialCheckins,
@@ -354,17 +392,13 @@ export async function registerAccount({
   }
 }
 
-export async function loginAccount(username, password, { rememberMe = false } = {}) {
+async function loginAccountLocalFallback(username, password, { rememberMe = false } = {}) {
   const usernameKey = normalizeUsername(username);
-  if (!usernameKey || !password) {
-    throw new Error('أدخل اسم المستخدم وكلمة المرور');
-  }
-
   const db = await openVaultDB();
   try {
     const account = await idbGet(db, ACCOUNTS_STORE, usernameKey);
     if (!account) {
-      throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة');
+      throw new Error('لا يوجد اتصال بالإنترنت ولا توجد نسخة محلية محفوظة لهذا الحساب');
     }
 
     const now = Date.now();
@@ -400,7 +434,7 @@ export async function loginAccount(username, password, { rememberMe = false } = 
       await idbPut(db, SESSIONS_STORE, {
         id: 'active',
         usernameKey,
-        aesKey, // non-extractable CryptoKey
+        aesKey,
         expiresAt: now + REMEMBER_TTL_MS,
       });
     } else {
@@ -408,10 +442,159 @@ export async function loginAccount(username, password, { rememberMe = false } = 
     }
 
     const res = await decryptFullVault(db, account, aesKey);
-    return { ...res, remembered: Boolean(rememberMe) };
+    return { ...res, remembered: Boolean(rememberMe), cloudSynced: false };
   } finally {
     db.close();
   }
+}
+
+export async function loginAccount(username, password, { rememberMe = false } = {}) {
+  const usernameKey = normalizeUsername(username);
+  if (!usernameKey || !password) {
+    throw new Error('أدخل اسم المستخدم وكلمة المرور');
+  }
+
+  // Try Zero-Knowledge Cloud login first (works from any device!)
+  let params;
+  try {
+    params = await cloudGetAuthParams(username.trim());
+  } catch (err) {
+    if (err?.isNetworkError) {
+      return loginAccountLocalFallback(username, password, { rememberMe });
+    }
+    throw err;
+  }
+
+  const saltBytes = b64ToBytes(params.kdfSalt);
+  const iterations = Number(params.kdfIterations) || 210000;
+  const { aesKey, verifier } = await deriveKeyAndVerifier(password, saltBytes, iterations);
+
+  let cloudRes;
+  try {
+    cloudRes = await cloudLogin(username.trim(), verifier);
+  } catch (err) {
+    if (err?.isNetworkError) {
+      return loginAccountLocalFallback(username, password, { rememberMe });
+    }
+    throw err;
+  }
+
+  // Decrypt encrypted vault locally (server never saw password or aesKey)
+  const data = await decryptVaultEnvelopes(cloudRes.vault, aesKey);
+
+  // Cache encrypted copy in local IndexedDB (preserving local biometric setting if any)
+  const db = await openVaultDB();
+  try {
+    const existingAcc = await idbGet(db, ACCOUNTS_STORE, cloudRes.account.usernameKey);
+    const localAcc = {
+      usernameKey: cloudRes.account.usernameKey,
+      displayUsername: cloudRes.account.displayUsername,
+      employeeLabel: data.cfg.employee?.name || cloudRes.account.employeeLabel || cloudRes.account.displayUsername,
+      salt: params.kdfSalt,
+      verifier,
+      iterations,
+      failedAttempts: 0,
+      lockUntil: 0,
+      autoLockMin: cloudRes.account.autoLockMin ?? 15,
+      biometricEnabled: Boolean(existingAcc?.biometricEnabled),
+      createdAt: existingAcc?.createdAt || new Date().toISOString(),
+    };
+
+    const localVault = {
+      usernameKey: cloudRes.account.usernameKey,
+      encryptedConfig: cloudRes.vault?.encryptedConfig || null,
+      encryptedCheckins: cloudRes.vault?.encryptedCheckins || null,
+      encryptedRange: cloudRes.vault?.encryptedRange || null,
+      encryptedTimeline: cloudRes.vault?.encryptedTimeline || null,
+      updatedAt: cloudRes.vault?.updatedAt || new Date().toISOString(),
+    };
+
+    await idbPut(db, ACCOUNTS_STORE, localAcc);
+    await idbPut(db, VAULTS_STORE, localVault);
+
+    if (rememberMe) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey: localAcc.usernameKey,
+        aesKey,
+        expiresAt: Date.now() + REMEMBER_TTL_MS,
+      });
+    } else {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
+
+    return {
+      account: {
+        usernameKey: localAcc.usernameKey,
+        displayUsername: localAcc.displayUsername,
+        employeeLabel: localAcc.employeeLabel,
+        autoLockMin: localAcc.autoLockMin,
+        biometricEnabled: localAcc.biometricEnabled,
+      },
+      aesKey,
+      remembered: Boolean(rememberMe),
+      cloudSynced: true,
+      data,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Pulls latest encrypted vault from Cloudflare D1 and updates local IndexedDB cache.
+ * Returns { account, data } or null if offline / session expired.
+ */
+export async function pullCloudVault(usernameKey, aesKey) {
+  try {
+    const res = await cloudFetchVault();
+    if (!res?.ok || !res.vault) return null;
+    if (res.account?.usernameKey && res.account.usernameKey !== usernameKey) return null;
+
+    const data = await decryptVaultEnvelopes(res.vault, aesKey);
+    const db = await openVaultDB();
+    try {
+      const existingAcc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+      if (existingAcc) {
+        await idbPut(db, ACCOUNTS_STORE, {
+          ...existingAcc,
+          employeeLabel: data.cfg.employee?.name || res.account.employeeLabel || existingAcc.employeeLabel,
+          autoLockMin: res.account.autoLockMin ?? existingAcc.autoLockMin,
+        });
+      }
+      await idbPut(db, VAULTS_STORE, {
+        usernameKey,
+        encryptedConfig: res.vault.encryptedConfig || null,
+        encryptedCheckins: res.vault.encryptedCheckins || null,
+        encryptedRange: res.vault.encryptedRange || null,
+        encryptedTimeline: res.vault.encryptedTimeline || null,
+        updatedAt: res.vault.updatedAt || new Date().toISOString(),
+      });
+    } finally {
+      db.close();
+    }
+
+    return {
+      account: {
+        ...res.account,
+        employeeLabel: data.cfg.employee?.name || res.account.employeeLabel,
+      },
+      data,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushFullVaultToCloud(aesKey, currentData, meta = {}) {
+  const fullVault = {
+    encryptedConfig: await encryptJson(aesKey, currentData.cfg),
+    encryptedCheckins: await encryptJson(aesKey, currentData.checkins),
+    encryptedRange: await encryptJson(aesKey, currentData.range),
+    encryptedTimeline: currentData.compactTimeline ? await encryptJson(aesKey, currentData.compactTimeline) : null,
+  };
+  await cloudSaveFullVault(fullVault, meta);
+  return true;
 }
 
 export async function restoreRememberedSession() {
@@ -462,11 +645,9 @@ export async function clearRememberedSession() {
   } finally {
     db.close();
   }
+  cloudLogout().catch(() => {});
 }
 
-/**
- * Registers device fingerprint/FaceID for the active employee account.
- */
 export async function enableBiometricForAccount(usernameKey, displayName, aesKey) {
   const bio = await registerBiometricCredential({ usernameKey, displayName });
   const db = await openVaultDB();
@@ -479,7 +660,7 @@ export async function enableBiometricForAccount(usernameKey, displayName, aesKey
       credentialId: bio.credentialId,
       prfSalt: bio.prfSalt,
       usesPrf: bio.usesPrf,
-      aesKey, // non-extractable CryptoKey gated by live OS biometric assertion
+      aesKey,
       registeredAt: bio.registeredAt,
     });
 
@@ -515,7 +696,6 @@ export async function loginWithBiometric(username, { rememberMe = false } = {}) 
       throw new Error('البصمة غير مفعّلة لهذا الحساب — سجّل الدخول بكلمة المرور ثم فعّلها من الإعدادات');
     }
 
-    // Live OS fingerprint / FaceID verification (userVerification: 'required')
     await verifyBiometricCredential(bioRec);
 
     if (account.failedAttempts || account.lockUntil) {
@@ -532,17 +712,27 @@ export async function loginWithBiometric(username, { rememberMe = false } = {}) 
     }
 
     const res = await decryptFullVault(db, account, bioRec.aesKey);
-    return { ...res, remembered: Boolean(rememberMe) };
+    return { ...res, remembered: Boolean(rememberMe), cloudVerifier: account.verifier };
   } finally {
     db.close();
   }
 }
 
+export async function refreshCloudCookieSilently(username, verifier) {
+  if (!username || !verifier) return false;
+  try {
+    await cloudLogin(username, verifier);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function saveEncryptedSlice(usernameKey, aesKey, sliceKey, value, metaUpdate = null) {
+  const encrypted = value === null ? null : await encryptJson(aesKey, value);
   const db = await openVaultDB();
   try {
     const existing = (await idbGet(db, VAULTS_STORE, usernameKey)) || { usernameKey };
-    const encrypted = value === null ? null : await encryptJson(aesKey, value);
     await idbPut(db, VAULTS_STORE, {
       ...existing,
       [sliceKey]: encrypted,
@@ -557,18 +747,31 @@ export async function saveEncryptedSlice(usernameKey, aesKey, sliceKey, value, m
   } finally {
     db.close();
   }
+
+  try {
+    await cloudSaveSlice({
+      sliceKey,
+      envelope: encrypted,
+      ...(metaUpdate?.employeeLabel ? { employeeLabel: metaUpdate.employeeLabel } : {}),
+    });
+    return { synced: true };
+  } catch {
+    return { synced: false };
+  }
 }
 
 export async function updateAutoLockMinutes(usernameKey, minutes) {
+  const mins = Number(minutes) || 15;
   const db = await openVaultDB();
   try {
     const acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
     if (acc) {
-      await idbPut(db, ACCOUNTS_STORE, { ...acc, autoLockMin: Number(minutes) || 15 });
+      await idbPut(db, ACCOUNTS_STORE, { ...acc, autoLockMin: mins });
     }
   } finally {
     db.close();
   }
+  await cloudSaveSlice({ autoLockMin: mins }).catch(() => {});
 }
 
 export async function changeAccountPassword(usernameKey, currentPassword, newPassword, currentData) {
@@ -576,68 +779,97 @@ export async function changeAccountPassword(usernameKey, currentPassword, newPas
     throw new Error('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل');
   }
   const db = await openVaultDB();
+  let acc;
   try {
-    const acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
-    if (!acc) throw new Error('الحساب غير موجود');
+    acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+  } finally {
+    db.close();
+  }
+  if (!acc) throw new Error('الحساب غير موجود');
 
-    const oldSalt = b64ToBytes(acc.salt);
-    const oldDerived = await deriveKeyAndVerifier(currentPassword, oldSalt, acc.iterations);
-    if (!constantTimeEqual(oldDerived.verifier, acc.verifier)) {
-      throw new Error('كلمة المرور الحالية غير صحيحة');
-    }
+  const oldSalt = b64ToBytes(acc.salt);
+  const oldDerived = await deriveKeyAndVerifier(currentPassword, oldSalt, acc.iterations);
+  if (!constantTimeEqual(oldDerived.verifier, acc.verifier)) {
+    throw new Error('كلمة المرور الحالية غير صحيحة');
+  }
 
-    const newSalt = randomBytes(SALT_BYTES);
-    const { aesKey: newAesKey, verifier: newVerifier, iterations } = await deriveKeyAndVerifier(newPassword, newSalt);
+  const newSalt = randomBytes(SALT_BYTES);
+  const newSaltB64 = bytesToB64(newSalt);
+  const { aesKey: newAesKey, verifier: newVerifier, iterations } = await deriveKeyAndVerifier(newPassword, newSalt);
 
-    const newVault = {
+  const newVault = {
+    encryptedConfig: await encryptJson(newAesKey, currentData.cfg),
+    encryptedCheckins: await encryptJson(newAesKey, currentData.checkins),
+    encryptedRange: await encryptJson(newAesKey, currentData.range),
+    encryptedTimeline: currentData.compactTimeline ? await encryptJson(newAesKey, currentData.compactTimeline) : null,
+  };
+
+  // Update cloud first so devices stay consistent
+  await cloudChangePassword({
+    currentClientVerifier: oldDerived.verifier,
+    newKdfSalt: newSaltB64,
+    newKdfIterations: iterations,
+    newClientVerifier: newVerifier,
+    newVault,
+  });
+
+  const db2 = await openVaultDB();
+  try {
+    await idbPut(db2, VAULTS_STORE, {
       usernameKey,
-      encryptedConfig: await encryptJson(newAesKey, currentData.cfg),
-      encryptedCheckins: await encryptJson(newAesKey, currentData.checkins),
-      encryptedRange: await encryptJson(newAesKey, currentData.range),
-      encryptedTimeline: currentData.compactTimeline ? await encryptJson(newAesKey, currentData.compactTimeline) : null,
+      ...newVault,
       updatedAt: new Date().toISOString(),
-    };
-
-    await idbPut(db, VAULTS_STORE, newVault);
-    await idbPut(db, ACCOUNTS_STORE, {
+    });
+    await idbPut(db2, ACCOUNTS_STORE, {
       ...acc,
-      salt: bytesToB64(newSalt),
+      salt: newSaltB64,
       verifier: newVerifier,
       iterations,
       failedAttempts: 0,
       lockUntil: 0,
       biometricEnabled: false,
     });
-    // Revoke old remembered session & biometric key bound to old key
-    await idbDelete(db, SESSIONS_STORE, 'active');
-    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
-
-    return { aesKey: newAesKey };
+    await idbDelete(db2, SESSIONS_STORE, 'active');
+    await idbDelete(db2, BIOMETRICS_STORE, usernameKey);
   } finally {
-    db.close();
+    db2.close();
   }
+
+  return { aesKey: newAesKey };
 }
 
 export async function deleteAccountAndWipe(usernameKey, password) {
   const db = await openVaultDB();
+  let acc;
   try {
-    const acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
-    if (!acc) throw new Error('الحساب غير موجود');
-
-    const salt = b64ToBytes(acc.salt);
-    const derived = await deriveKeyAndVerifier(password, salt, acc.iterations);
-    if (!constantTimeEqual(derived.verifier, acc.verifier)) {
-      throw new Error('كلمة المرور غير صحيحة — لم يتم حذف الحساب');
-    }
-
-    await idbDelete(db, VAULTS_STORE, usernameKey);
-    await idbDelete(db, ACCOUNTS_STORE, usernameKey);
-    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
-    const sess = await idbGet(db, SESSIONS_STORE, 'active');
-    if (sess?.usernameKey === usernameKey) {
-      await idbDelete(db, SESSIONS_STORE, 'active');
-    }
+    acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
   } finally {
     db.close();
+  }
+  if (!acc) throw new Error('الحساب غير موجود');
+
+  const salt = b64ToBytes(acc.salt);
+  const derived = await deriveKeyAndVerifier(password, salt, acc.iterations);
+  if (!constantTimeEqual(derived.verifier, acc.verifier)) {
+    throw new Error('كلمة المرور غير صحيحة — لم يتم حذف الحساب');
+  }
+
+  try {
+    await cloudDeleteAccount(derived.verifier);
+  } catch (err) {
+    if (!err?.isNetworkError) throw err;
+  }
+
+  const db2 = await openVaultDB();
+  try {
+    await idbDelete(db2, VAULTS_STORE, usernameKey);
+    await idbDelete(db2, ACCOUNTS_STORE, usernameKey);
+    await idbDelete(db2, BIOMETRICS_STORE, usernameKey);
+    const sess = await idbGet(db2, SESSIONS_STORE, 'active');
+    if (sess?.usernameKey === usernameKey) {
+      await idbDelete(db2, SESSIONS_STORE, 'active');
+    }
+  } finally {
+    db2.close();
   }
 }
