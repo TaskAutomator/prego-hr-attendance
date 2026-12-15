@@ -10,7 +10,6 @@ import {
   AlertCircle,
   Loader2,
   Users,
-  Cloud,
   Fingerprint,
   Ticket,
 } from 'lucide-react';
@@ -56,7 +55,6 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         if (list.length > 0) {
           setUsername(list[0].displayUsername);
         }
-        // Default to 'login' so users on a 2nd device (PC/phone) can sign in right away
         setMode('login');
       })
       .catch(() => setMode('login'))
@@ -97,7 +95,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         onAuthenticated(session);
       } else {
         if (!inviteCode.trim()) {
-          throw new Error('أدخل كود دعوة الشركة المطلوب لإنشاء الحساب');
+          throw new Error('أدخل كود الدعوة المطلوب لإنشاء الحساب');
         }
         if (!strength.valid) {
           throw new Error('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
@@ -130,21 +128,21 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
   return (
     <div className="min-h-screen bg-gradient-to-b from-navy via-navy-dark to-slate-900 flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-md space-y-4">
-        {/* Brand & Security Header */}
+        {/* Clean Brand Header */}
         <div className="text-center text-white space-y-2">
           <div className="w-16 h-16 mx-auto rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center shadow-lg">
             <ShieldCheck className="w-9 h-9 text-emerald-400" />
           </div>
-          <h1 className="text-xl font-extrabold">نظام الحضور والمأموريات المشفّر</h1>
+          <h1 className="text-xl font-extrabold">بوابة الحضور والمأموريات</h1>
           <p className="text-xs text-sky-200/90">
-            حساب موحّد ومزامنة مشفّرة (Zero-Knowledge AES-256) بين الموبايل والكمبيوتر
+            سجّل الدخول بحسابك لمتابعة الحضور والمأموريات
           </p>
         </div>
 
         {hasPendingTeam && (
           <div className="bg-sky-900/60 border border-sky-400/40 text-sky-100 rounded-2xl p-3 text-xs flex items-center gap-2">
             <Users className="w-4 h-4 text-sky-300 shrink-0" />
-            <span>تم رصد رابط تحديث فروع الفريق — سجّل دخولك أولًا لتطبيقه بأمان على حسابك.</span>
+            <span>تم رصد رابط تحديث فروع الفريق — سجّل دخولك أولًا لتطبيقه على حسابك.</span>
           </div>
         )}
 
@@ -187,11 +185,10 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
             {loadingList ? (
               <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-navy" />
-                جاري فحص الخزنة المشفّرة...
+                جاري التحميل...
               </div>
             ) : (
               <>
-                {/* Existing local accounts quick picker */}
                 {mode === 'login' && accounts.length > 0 && (
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-bold text-slate-500">
@@ -225,7 +222,6 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   </div>
                 )}
 
-                {/* Biometric 1-tap login button */}
                 {canUseBiometric && (
                   <button
                     type="button"
@@ -249,7 +245,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
 
                 {mode === 'login' && accounts.length === 0 && (
                   <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3 text-xs text-sky-900 leading-relaxed">
-                    لو أنشأت حسابك على موبايلك أو جهاز آخر، أدخل اسم المستخدم وكلمة المرور هنا للمزامنة الفورية — أو اضغط <strong>حساب موظف جديد</strong> لأول مرة.
+                    سجّل الدخول بحسابك أو اضغط <strong>«حساب موظف جديد»</strong> لأول مرة.
                   </div>
                 )}
 
@@ -257,15 +253,16 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Ticket className="w-3.5 h-3.5 text-amber-600" />
-                      كود دعوة الشركة (مطلوب لإنشاء الحساب فقط)
+                      كود الدعوة
                     </label>
                     <input
-                      type="text"
+                      type="password"
                       required
+                      autoComplete="off"
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value)}
-                      placeholder="اطلبه من المسؤول (مثال: PREGO2026)"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/40 text-sm font-bold uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                      placeholder="أدخل كود الدعوة"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/40 text-sm font-bold tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-400/50"
                       dir="ltr"
                     />
                   </div>
@@ -280,7 +277,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="مثال: helal أو 105"
+                    placeholder="أدخل اسم المستخدم"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-navy/30"
                   />
                 </div>
@@ -294,7 +291,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                         required
                         value={employeeName}
                         onChange={(e) => setEmployeeName(e.target.value)}
-                        placeholder="مثال: أحمد محمد"
+                        placeholder="الاسم الكامل"
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-navy/30"
                       />
                     </div>
@@ -305,7 +302,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                           type="text"
                           value={employeeCode}
                           onChange={(e) => setEmployeeCode(e.target.value)}
-                          placeholder="105"
+                          placeholder="الكود الوظيفي"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
                         />
                       </div>
@@ -315,7 +312,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                           type="text"
                           value={department}
                           onChange={(e) => setDepartment(e.target.value)}
-                          placeholder="التشغيل / الصيانة"
+                          placeholder="القسم"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
                         />
                       </div>
@@ -334,7 +331,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'register' ? '8 أحرف على الأقل (أرقام وحروف)' : 'أدخل كلمة المرور'}
+                      placeholder={mode === 'register' ? '8 أحرف على الأقل' : 'أدخل كلمة المرور'}
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-navy/30"
                     />
                     <button
@@ -357,9 +354,8 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                           />
                         ))}
                       </div>
-                      <div className="text-[11px] text-slate-500 flex justify-between">
-                        <span>قوة كلمة المرور: <strong>{strength.label}</strong></span>
-                        <span>مفتاح التشفير لا يُرسل للسيرفر</span>
+                      <div className="text-[11px] text-slate-500">
+                        قوة كلمة المرور: <strong>{strength.label}</strong>
                       </div>
                     </div>
                   )}
@@ -380,17 +376,14 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   </div>
                 )}
 
-                {/* Remember Me checkbox */}
-                <label className="flex items-start gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5 cursor-pointer">
+                <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-navy shrink-0"
+                    className="w-4 h-4 accent-navy shrink-0"
                   />
-                  <div className="text-[11px] text-slate-700 leading-relaxed">
-                    <span className="font-extrabold text-navy">تذكرني على هذا الجهاز</span> (دخول مباشر بدون إعادة كتابة كلمة المرور).
-                  </div>
+                  <span className="text-xs font-bold text-slate-700">تذكرني على هذا الجهاز</span>
                 </label>
 
                 {mode === 'register' && legacyExists && (
@@ -402,7 +395,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                       className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
                     />
                     <span className="text-[11px] text-emerald-900 font-semibold leading-relaxed">
-                      نقل بياناتي المحفوظة سابقًا على هذا الجهاز إلى الخزنة المشفّرة ومزامنتها تلقائيًا.
+                      نقل بياناتي المحفوظة سابقًا على هذا الجهاز إلى حسابي تلقائيًا.
                     </span>
                   </label>
                 )}
@@ -422,42 +415,23 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   {busy ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      جاري التحقق وفك التشفير...
+                      جاري التحقق...
                     </>
                   ) : mode === 'login' ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      فتح الخزنة والدخول
+                      تسجيل الدخول
                     </>
                   ) : (
                     <>
                       <KeyRound className="w-4 h-4" />
-                      إنشاء الحساب وتشفير البيانات
+                      إنشاء الحساب
                     </>
                   )}
                 </button>
               </>
             )}
           </form>
-        </div>
-
-        {/* Security Assurance Footer */}
-        <div className="grid grid-cols-3 gap-2 text-center text-[10px] text-slate-300">
-          <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Cloud className="w-4 h-4 mx-auto text-sky-400" />
-            <div className="font-bold text-white">مزامنة الأجهزة</div>
-            <div>موبايل + كمبيوتر</div>
-          </div>
-          <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <ShieldCheck className="w-4 h-4 mx-auto text-emerald-400" />
-            <div className="font-bold text-white">تشفير AES-256</div>
-            <div>Zero-Knowledge</div>
-          </div>
-          <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Fingerprint className="w-4 h-4 mx-auto text-violet-400" />
-            <div className="font-bold text-white">بصمة + كود دعوة</div>
-            <div>دخول محمي وسريع</div>
-          </div>
         </div>
       </div>
     </div>

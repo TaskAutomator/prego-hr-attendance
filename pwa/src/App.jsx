@@ -591,7 +591,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-navy flex flex-col items-center justify-center gap-3 text-white">
         <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
-        <div className="text-xs font-bold text-sky-200">جاري فتح الخزنة المشفّرة...</div>
+        <div className="text-xs font-bold text-sky-200">جاري تحميل الحساب...</div>
       </div>
     );
   }
@@ -633,10 +633,10 @@ export default function App() {
               <Cloud className={`w-3 h-3 shrink-0 ${syncStatus === 'synced' ? 'text-emerald-300' : syncStatus === 'syncing' ? 'text-sky-300' : 'text-amber-300'}`} />
               <span className="truncate">
                 {compactTimeline
-                  ? `متزامن مشفّر (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
+                  ? `سجل الحضور والمأموريات (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
                   : syncStatus === 'synced'
-                  ? 'متزامن مشفّر AES-256 — ارفع الـ Timeline أو GPS'
-                  : 'وضع محلي مشفّر — ارفع الـ Timeline أو سجل بالـ GPS'}
+                  ? 'حسابك متزامن — ارفع الـ Timeline أو سجل بالـ GPS'
+                  : 'وضع محلي — ارفع الـ Timeline أو سجل بالـ GPS'}
               </span>
             </p>
           </div>
