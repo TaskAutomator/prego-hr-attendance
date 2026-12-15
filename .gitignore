@@ -1,0 +1,18 @@
+# Personal HR reports, scripts, and local private configs (NEVER push to public GitHub Pages)
+*.xlsx
+*.json
+!pwa/package.json
+!pwa/package-lock.json
+config/
+AGENTS.md
+CHANGELOG.md
+.agent/
+generate_hr_excel.py
+__pycache__/
+*.pyc
+
+# PWA build artifacts & dependencies
+pwa/node_modules/
+pwa/dist/
+.DS_Store
+Thumbs.db
