@@ -10,11 +10,19 @@ import {
   encryptJson,
   decryptJson,
 } from './vaultCrypto.js';
+import {
+  registerBiometricCredential,
+  verifyBiometricCredential,
+} from './biometricAuth.js';
 
 const VAULT_DB_NAME = 'PregoSecureVaultDB';
-const VAULT_DB_VER = 1;
+const VAULT_DB_VER = 2;
 const ACCOUNTS_STORE = 'accounts';
 const VAULTS_STORE = 'vaults';
+const SESSIONS_STORE = 'sessions';
+const BIOMETRICS_STORE = 'biometrics';
+
+const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 // Legacy plaintext storage keys (to migrate & purge)
 const LEGACY_CFG_KEY = 'prego_hr_config_v2';
@@ -50,6 +58,12 @@ function openVaultDB() {
       }
       if (!db.objectStoreNames.contains(VAULTS_STORE)) {
         db.createObjectStore(VAULTS_STORE, { keyPath: 'usernameKey' });
+      }
+      if (!db.objectStoreNames.contains(SESSIONS_STORE)) {
+        db.createObjectStore(SESSIONS_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(BIOMETRICS_STORE)) {
+        db.createObjectStore(BIOMETRICS_STORE, { keyPath: 'usernameKey' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -131,7 +145,7 @@ async function readLegacyUnencryptedData() {
     const rawRange = localStorage.getItem(LEGACY_RANGE_KEY);
     if (rawRange) range = JSON.parse(rawRange);
   } catch {
-    // ignore corrupt legacy values
+    // ignore
   }
 
   try {
@@ -191,6 +205,29 @@ export async function purgeLegacyUnencryptedData() {
   }
 }
 
+async function decryptFullVault(db, account, aesKey) {
+  const vault = await idbGet(db, VAULTS_STORE, account.usernameKey);
+  const cfg = mergeWithDefaultConfig(vault?.encryptedConfig ? await decryptJson(aesKey, vault.encryptedConfig) : null);
+  const checkins = (vault?.encryptedCheckins ? await decryptJson(aesKey, vault.encryptedCheckins) : []) || [];
+  const range = (vault?.encryptedRange ? await decryptJson(aesKey, vault.encryptedRange) : null) || {
+    start: '2026-09-24',
+    end: todayIso(),
+  };
+  const compactTimeline = vault?.encryptedTimeline ? await decryptJson(aesKey, vault.encryptedTimeline) : null;
+
+  return {
+    account: {
+      usernameKey: account.usernameKey,
+      displayUsername: account.displayUsername,
+      employeeLabel: cfg.employee?.name || account.employeeLabel || account.displayUsername,
+      autoLockMin: account.autoLockMin ?? 15,
+      biometricEnabled: Boolean(account.biometricEnabled),
+    },
+    aesKey,
+    data: { cfg, checkins, range, compactTimeline },
+  };
+}
+
 export async function listAccounts() {
   const db = await openVaultDB();
   try {
@@ -200,6 +237,7 @@ export async function listAccounts() {
         usernameKey: a.usernameKey,
         displayUsername: a.displayUsername,
         employeeLabel: a.employeeLabel || a.displayUsername,
+        biometricEnabled: Boolean(a.biometricEnabled),
         createdAt: a.createdAt,
       }))
       .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
@@ -215,6 +253,7 @@ export async function registerAccount({
   employeeCode = '',
   department = '',
   importLegacy = false,
+  rememberMe = true,
 }) {
   const err = validateUsername(username);
   if (err) throw new Error(err);
@@ -262,6 +301,7 @@ export async function registerAccount({
       failedAttempts: 0,
       lockUntil: 0,
       autoLockMin: 15,
+      biometricEnabled: false,
       createdAt: new Date().toISOString(),
     };
 
@@ -277,6 +317,17 @@ export async function registerAccount({
     await idbPut(db, ACCOUNTS_STORE, accountRecord);
     await idbPut(db, VAULTS_STORE, vaultRecord);
 
+    if (rememberMe) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey,
+        aesKey, // non-extractable CryptoKey persisted safely by IndexedDB
+        expiresAt: Date.now() + REMEMBER_TTL_MS,
+      });
+    } else {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
+
     if (importLegacy) {
       await purgeLegacyUnencryptedData();
     }
@@ -287,8 +338,10 @@ export async function registerAccount({
         displayUsername: accountRecord.displayUsername,
         employeeLabel: accountRecord.employeeLabel,
         autoLockMin: accountRecord.autoLockMin,
+        biometricEnabled: false,
       },
       aesKey,
+      remembered: Boolean(rememberMe),
       data: {
         cfg: initialCfg,
         checkins: initialCheckins,
@@ -301,7 +354,7 @@ export async function registerAccount({
   }
 }
 
-export async function loginAccount(username, password) {
+export async function loginAccount(username, password, { rememberMe = false } = {}) {
   const usernameKey = normalizeUsername(username);
   if (!usernameKey || !password) {
     throw new Error('أدخل اسم المستخدم وكلمة المرور');
@@ -339,30 +392,147 @@ export async function loginAccount(username, password) {
       throw new Error(`اسم المستخدم أو كلمة المرور غير صحيحة (متبقي ${left} محاولات قبل القفل المؤقت)`);
     }
 
-    // Reset failed attempts on success
     if (account.failedAttempts || account.lockUntil) {
       await idbPut(db, ACCOUNTS_STORE, { ...account, failedAttempts: 0, lockUntil: 0 });
     }
 
-    const vault = await idbGet(db, VAULTS_STORE, usernameKey);
-    const cfg = mergeWithDefaultConfig(vault?.encryptedConfig ? await decryptJson(aesKey, vault.encryptedConfig) : null);
-    const checkins = (vault?.encryptedCheckins ? await decryptJson(aesKey, vault.encryptedCheckins) : []) || [];
-    const range = (vault?.encryptedRange ? await decryptJson(aesKey, vault.encryptedRange) : null) || {
-      start: '2026-09-24',
-      end: todayIso(),
-    };
-    const compactTimeline = vault?.encryptedTimeline ? await decryptJson(aesKey, vault.encryptedTimeline) : null;
+    if (rememberMe) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey,
+        aesKey, // non-extractable CryptoKey
+        expiresAt: now + REMEMBER_TTL_MS,
+      });
+    } else {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
 
-    return {
-      account: {
-        usernameKey: account.usernameKey,
-        displayUsername: account.displayUsername,
-        employeeLabel: cfg.employee?.name || account.employeeLabel || account.displayUsername,
-        autoLockMin: account.autoLockMin ?? 15,
-      },
-      aesKey,
-      data: { cfg, checkins, range, compactTimeline },
-    };
+    const res = await decryptFullVault(db, account, aesKey);
+    return { ...res, remembered: Boolean(rememberMe) };
+  } finally {
+    db.close();
+  }
+}
+
+export async function restoreRememberedSession() {
+  const db = await openVaultDB();
+  try {
+    const rec = await idbGet(db, SESSIONS_STORE, 'active');
+    if (!rec || !rec.usernameKey || !rec.aesKey) return null;
+    if (rec.expiresAt && rec.expiresAt < Date.now()) {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+      return null;
+    }
+    const account = await idbGet(db, ACCOUNTS_STORE, rec.usernameKey);
+    if (!account) {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+      return null;
+    }
+    const res = await decryptFullVault(db, account, rec.aesKey);
+    return { ...res, remembered: true };
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+export async function setRememberSession(usernameKey, aesKey, enabled) {
+  const db = await openVaultDB();
+  try {
+    if (enabled && usernameKey && aesKey) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey,
+        aesKey,
+        expiresAt: Date.now() + REMEMBER_TTL_MS,
+      });
+    } else {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function clearRememberedSession() {
+  const db = await openVaultDB();
+  try {
+    await idbDelete(db, SESSIONS_STORE, 'active');
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Registers device fingerprint/FaceID for the active employee account.
+ */
+export async function enableBiometricForAccount(usernameKey, displayName, aesKey) {
+  const bio = await registerBiometricCredential({ usernameKey, displayName });
+  const db = await openVaultDB();
+  try {
+    const acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+    if (!acc) throw new Error('الحساب غير موجود');
+
+    await idbPut(db, BIOMETRICS_STORE, {
+      usernameKey,
+      credentialId: bio.credentialId,
+      prfSalt: bio.prfSalt,
+      usesPrf: bio.usesPrf,
+      aesKey, // non-extractable CryptoKey gated by live OS biometric assertion
+      registeredAt: bio.registeredAt,
+    });
+
+    await idbPut(db, ACCOUNTS_STORE, { ...acc, biometricEnabled: true });
+    return { usesPrf: bio.usesPrf };
+  } finally {
+    db.close();
+  }
+}
+
+export async function disableBiometricForAccount(usernameKey) {
+  const db = await openVaultDB();
+  try {
+    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
+    const acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+    if (acc) {
+      await idbPut(db, ACCOUNTS_STORE, { ...acc, biometricEnabled: false });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function loginWithBiometric(username, { rememberMe = false } = {}) {
+  const usernameKey = normalizeUsername(username);
+  if (!usernameKey) throw new Error('اختر حسابك أولًا');
+
+  const db = await openVaultDB();
+  try {
+    const account = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+    const bioRec = await idbGet(db, BIOMETRICS_STORE, usernameKey);
+    if (!account || !bioRec || !bioRec.aesKey) {
+      throw new Error('البصمة غير مفعّلة لهذا الحساب — سجّل الدخول بكلمة المرور ثم فعّلها من الإعدادات');
+    }
+
+    // Live OS fingerprint / FaceID verification (userVerification: 'required')
+    await verifyBiometricCredential(bioRec);
+
+    if (account.failedAttempts || account.lockUntil) {
+      await idbPut(db, ACCOUNTS_STORE, { ...account, failedAttempts: 0, lockUntil: 0 });
+    }
+
+    if (rememberMe) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey,
+        aesKey: bioRec.aesKey,
+        expiresAt: Date.now() + REMEMBER_TTL_MS,
+      });
+    }
+
+    const res = await decryptFullVault(db, account, bioRec.aesKey);
+    return { ...res, remembered: Boolean(rememberMe) };
   } finally {
     db.close();
   }
@@ -436,7 +606,11 @@ export async function changeAccountPassword(usernameKey, currentPassword, newPas
       iterations,
       failedAttempts: 0,
       lockUntil: 0,
+      biometricEnabled: false,
     });
+    // Revoke old remembered session & biometric key bound to old key
+    await idbDelete(db, SESSIONS_STORE, 'active');
+    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
 
     return { aesKey: newAesKey };
   } finally {
@@ -458,6 +632,11 @@ export async function deleteAccountAndWipe(usernameKey, password) {
 
     await idbDelete(db, VAULTS_STORE, usernameKey);
     await idbDelete(db, ACCOUNTS_STORE, usernameKey);
+    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
+    const sess = await idbGet(db, SESSIONS_STORE, 'active');
+    if (sess?.usernameKey === usernameKey) {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
   } finally {
     db.close();
   }

@@ -22,7 +22,9 @@ import {
   Crosshair,
   Loader2,
   AlertTriangle,
+  Fingerprint,
 } from 'lucide-react';
+import { isBiometricAvailable } from '../utils/biometricAuth';
 import {
   AR_DAYS_JS,
   parseCoordsOrUrl,
@@ -41,8 +43,11 @@ export default function SettingsTab({
   cfg,
   compactTimeline,
   account,
+  remembered,
   onUpdateCfg,
   onToast,
+  onToggleBiometric,
+  onToggleRememberMe,
   onChangePassword,
   onUpdateAutoLock,
   onExportEncryptedBackup,
@@ -88,6 +93,11 @@ export default function SettingsTab({
 
   const [deletePass, setDeletePass] = useState('');
   const [showDeleteBox, setShowDeleteBox] = useState(false);
+  const [bioSupported, setBioSupported] = useState(false);
+
+  React.useEffect(() => {
+    isBiometricAvailable().then(setBioSupported).catch(() => setBioSupported(false));
+  }, []);
 
   const mainOffice = getMainOffice(cfg);
   const locations = cfg.locations || [];
@@ -495,6 +505,60 @@ export default function SettingsTab({
           <div>• ملف الـ Timeline والإعدادات محفوظان <strong>مشفّرين بالكامل</strong> داخل خزنة مستقلة لحسابك فقط.</div>
           <div>• سياسة CSP تمنع أي كود من إرسال بياناتك لأي سيرفر خارجي (`connect-src &apos;self&apos;`).</div>
         </div>
+
+        {/* Biometric Login Toggle */}
+        <div className="flex items-center justify-between gap-2 bg-slate-50 rounded-xl p-3 border border-slate-200">
+          <div className="flex items-start gap-2 min-w-0">
+            <Fingerprint className={`w-5 h-5 shrink-0 mt-0.5 ${account?.biometricEnabled ? 'text-emerald-600' : 'text-navy'}`} />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-slate-800">الدخول بالبصمة / الوجه</div>
+              <div className="text-[11px] text-slate-500">
+                {bioSupported
+                  ? account?.biometricEnabled
+                    ? 'مفعّلة ✓ — افتح خزنتك بالبصمة بلمسة واحدة'
+                    : 'فعّل بصمة الهاتف لتسجيل الدخول السريع بدون كتابة كلمة السر'
+                  : 'تعمل على الموبايلات والأجهزة الداعمة لبصمة الإصبع أو الوجه'}
+              </div>
+            </div>
+          </div>
+          {bioSupported && (
+            <button
+              type="button"
+              disabled={secBusy}
+              onClick={async () => {
+                setSecBusy(true);
+                try {
+                  await onToggleBiometric(!account?.biometricEnabled);
+                } catch (err) {
+                  onToast(err?.message || 'تعذر تحديث إعداد البصمة', 'error');
+                } finally {
+                  setSecBusy(false);
+                }
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition ${
+                account?.biometricEnabled
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-navy text-white hover:bg-navy-dark'
+              }`}
+            >
+              {account?.biometricEnabled ? 'تعطيل' : 'تفعيل البصمة'}
+            </button>
+          )}
+        </div>
+
+        {/* Remember Me Toggle */}
+        <label className="flex items-center justify-between bg-slate-50 rounded-xl p-3 border border-slate-200 cursor-pointer gap-2">
+          <div>
+            <div className="text-xs font-bold text-slate-800">تذكرني على هذا الجهاز (دخول تلقائي 30 يومًا)</div>
+            <div className="text-[10px] text-slate-500">يحفظ مفتاحًا غير قابل للاستخراج فقط — يُلغى فورًا عند الضغط على «قفل»</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(remembered)}
+            onChange={(e) => onToggleRememberMe(e.target.checked)}
+            className="w-4 h-4 accent-navy shrink-0"
+          />
+        </label>
 
         {/* Auto-lock selector */}
         <div className="space-y-1.5">

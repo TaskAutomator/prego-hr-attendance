@@ -421,6 +421,223 @@ export function findNearestWorkLocation(lat, lon, cfg) {
   return { nearest: candidates[0] || null, all: candidates };
 }
 
+function formatUtcWithOffsetHHMM(utcMs, offsetMin) {
+  const shifted = new Date(utcMs + offsetMin * 60000);
+  const hh = String(shifted.getUTCHours()).padStart(2, '0');
+  const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatDurationAr(minutes) {
+  const total = Math.max(1, Math.round(minutes));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h === 0) return `${m} دقيقة`;
+  if (m === 0) return h === 1 ? 'ساعة' : h === 2 ? 'ساعتان' : `${h} ساعات`;
+  return `${h} س ${m} د`;
+}
+
+/**
+ * Returns chronological private stops for a single dateStr (local-only inspector; never exported to HR Excel).
+ */
+export function getDayStops(compactTimeline, cfg, dateStr, liveCheckins = []) {
+  const visits = compactTimeline?.visits || [];
+  const workGpsPts = compactTimeline?.workGpsCounts?.[dateStr] || 0;
+  const [y, m, d] = dateStr.split('-').map(Number);
+
+  const effectiveHome =
+    cfg.home?.lat != null && cfg.home?.lon != null
+      ? [cfg.home.lat, cfg.home.lon]
+      : cfg.home?.auto_detect_from_timeline !== false && compactTimeline?.detectedHome
+      ? [compactTimeline.detectedHome.lat, compactTimeline.detectedHome.lon]
+      : null;
+  const homeRad = cfg.home?.radius_m ?? 350;
+  const exclusions = cfg.personal_exclusions || [];
+  const mainOffice = getMainOffice(cfg);
+  const allActiveLocs = (cfg.locations || []).filter((l) => l.active !== false);
+
+  const stops = [];
+
+  for (const v of visits) {
+    if (v.eDate < dateStr || v.sDate > dateStr) continue;
+    const off = typeof v.off === 'number' ? v.off : 120;
+    const dayStartUtc = Date.UTC(y, m - 1, d, 0, 0, 0) - off * 60000;
+    const dayEndUtc = dayStartUtc + 86400000;
+    const os = Math.max(v.sMs, dayStartUtc);
+    const oe = Math.min(v.eMs, dayEndUtc);
+    if (oe <= os) continue;
+
+    const durationMin = Math.max(1, Math.round((oe - os) / 60000));
+    const pt = [v.lat, v.lon];
+
+    let category = 'unknown';
+    let label = 'موقع آخر (اضغط للعرض على الخريطة)';
+    let matchedRadius = null;
+    let matchedDist = null;
+
+    if (effectiveHome && haversineMeters(pt, effectiveHome) <= homeRad) {
+      category = 'home';
+      label = 'المنزل';
+      matchedDist = Math.round(haversineMeters(pt, effectiveHome));
+      matchedRadius = homeRad;
+    } else {
+      const exHit = exclusions.find((ex) => haversineMeters(pt, [ex.lat, ex.lon]) <= (ex.radius_m || 350));
+      if (exHit) {
+        category = 'excluded';
+        label = `${exHit.name} (مستبعد شخصيًا)`;
+        matchedDist = Math.round(haversineMeters(pt, [exHit.lat, exHit.lon]));
+        matchedRadius = exHit.radius_m || 350;
+      } else if (mainOffice && haversineMeters(pt, [mainOffice.lat, mainOffice.lon]) <= mainOffice.radius_m) {
+        category = 'main';
+        label = `${mainOffice.name} (المقر الرئيسي)`;
+        matchedDist = Math.round(haversineMeters(pt, [mainOffice.lat, mainOffice.lon]));
+        matchedRadius = mainOffice.radius_m;
+      } else {
+        const brHit = allActiveLocs.find(
+          (l) => l.id !== cfg.main_office_id && haversineMeters(pt, [l.lat, l.lon]) <= l.radius_m
+        );
+        if (brHit) {
+          category = 'branch';
+          label = brHit.name;
+          matchedDist = Math.round(haversineMeters(pt, [brHit.lat, brHit.lon]));
+          matchedRadius = brHit.radius_m;
+        }
+      }
+    }
+
+    const { nearest } = findNearestWorkLocation(v.lat, v.lon, cfg);
+
+    stops.push({
+      id: `${os}-${v.lat.toFixed(4)}-${v.lon.toFixed(4)}`,
+      source: 'timeline',
+      startMs: os,
+      endMs: oe,
+      startTime: formatUtcWithOffsetHHMM(os, off),
+      endTime: formatUtcWithOffsetHHMM(oe, off),
+      durationMin,
+      durationLabel: formatDurationAr(durationMin),
+      lat: v.lat,
+      lon: v.lon,
+      category,
+      label,
+      matchedDist,
+      matchedRadius,
+      nearestBranch: nearest ? { name: nearest.name, dist: nearest.dist, radius_m: nearest.radius_m } : null,
+      mapsUrl: `https://www.google.com/maps?q=${v.lat.toFixed(6)},${v.lon.toFixed(6)}`,
+    });
+  }
+
+  // Also include live GPS check-ins logged on this date
+  for (const ci of liveCheckins) {
+    if (ci.dateStr !== dateStr) continue;
+    const ts = ci.timestamp ? new Date(ci.timestamp) : null;
+    const hhmm = ts && !Number.isNaN(ts.getTime())
+      ? `${String(ts.getHours()).padStart(2, '0')}:${String(ts.getMinutes()).padStart(2, '0')}`
+      : '—';
+    stops.push({
+      id: ci.id || `ci-${dateStr}-${ci.locationId}`,
+      source: 'checkin',
+      startMs: ts ? ts.getTime() : 0,
+      endMs: ts ? ts.getTime() : 0,
+      startTime: hhmm,
+      endTime: '',
+      durationMin: 0,
+      durationLabel: 'تسجيل GPS مباشر',
+      lat: ci.lat ?? null,
+      lon: ci.lon ?? null,
+      category: ci.locationId === cfg.main_office_id ? 'main' : 'branch',
+      label: `${ci.locationName} (تسجيل GPS)`,
+      matchedDist: null,
+      matchedRadius: null,
+      nearestBranch: null,
+      mapsUrl: ci.lat != null && ci.lon != null
+        ? `https://www.google.com/maps?q=${ci.lat.toFixed(6)},${ci.lon.toFixed(6)}`
+        : null,
+    });
+  }
+
+  stops.sort((a, b) => a.startMs - b.startMs);
+
+  return {
+    dateStr,
+    stops,
+    workGpsPts,
+    hasTimeline: visits.length > 0,
+  };
+}
+
+/**
+ * Reverse place search: finds every date & time the employee visited within radiusMeters of (targetLat, targetLon).
+ */
+export function searchVisitsByPlace(compactTimeline, targetLat, targetLon, radiusMeters = 500, liveCheckins = [], cfg = null) {
+  const visits = compactTimeline?.visits || [];
+  const target = [targetLat, targetLon];
+  const matches = [];
+
+  for (const v of visits) {
+    const dist = Math.round(haversineMeters([v.lat, v.lon], target));
+    if (dist > radiusMeters) continue;
+    const off = typeof v.off === 'number' ? v.off : 120;
+    const durationMin = Math.max(1, Math.round((v.eMs - v.sMs) / 60000));
+    const [y, m, d] = v.sDate.split('-').map(Number);
+    const weekdayJs = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    matches.push({
+      id: `${v.sMs}-${v.lat.toFixed(4)}`,
+      source: 'timeline',
+      dateStr: v.sDate,
+      endDateStr: v.eDate,
+      day: AR_DAYS_JS[weekdayJs] || '',
+      startMs: v.sMs,
+      startTime: formatUtcWithOffsetHHMM(v.sMs, off),
+      endTime: formatUtcWithOffsetHHMM(v.eMs, off),
+      durationMin,
+      durationLabel: formatDurationAr(durationMin),
+      dist,
+      lat: v.lat,
+      lon: v.lon,
+      mapsUrl: `https://www.google.com/maps?q=${v.lat.toFixed(6)},${v.lon.toFixed(6)}`,
+    });
+  }
+
+  for (const ci of liveCheckins) {
+    let pt = ci.lat != null && ci.lon != null ? [ci.lat, ci.lon] : null;
+    if (!pt && cfg) {
+      const loc = (cfg.locations || []).find((l) => l.id === ci.locationId);
+      if (loc) pt = [loc.lat, loc.lon];
+    }
+    if (!pt) continue;
+    const dist = Math.round(haversineMeters(pt, target));
+    if (dist > radiusMeters) continue;
+    const [y, m, d] = ci.dateStr.split('-').map(Number);
+    const weekdayJs = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const ts = ci.timestamp ? new Date(ci.timestamp) : null;
+    matches.push({
+      id: ci.id || `ci-${ci.dateStr}`,
+      source: 'checkin',
+      dateStr: ci.dateStr,
+      endDateStr: ci.dateStr,
+      day: AR_DAYS_JS[weekdayJs] || '',
+      startMs: ts ? ts.getTime() : Date.UTC(y, m - 1, d),
+      startTime: ts && !Number.isNaN(ts.getTime())
+        ? `${String(ts.getHours()).padStart(2, '0')}:${String(ts.getMinutes()).padStart(2, '0')}`
+        : '—',
+      endTime: '',
+      durationMin: 0,
+      durationLabel: 'تسجيل GPS مباشر',
+      dist,
+      lat: pt[0],
+      lon: pt[1],
+      mapsUrl: `https://www.google.com/maps?q=${pt[0].toFixed(6)},${pt[1].toFixed(6)}`,
+    });
+  }
+
+  // Newest visit first
+  matches.sort((a, b) => b.startMs - a.startMs);
+
+  const uniqueDays = new Set(matches.map((m) => m.dateStr)).size;
+  return { matches, uniqueDays, hasTimeline: visits.length > 0 };
+}
+
 /**
  * Encode ONLY shared team settings (company, locations, radii, holidays, thresholds)
  * excluding private employee data (name, home, personal exclusions, overrides) into a URL-safe base64 string.

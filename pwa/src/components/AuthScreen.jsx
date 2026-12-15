@@ -11,13 +11,16 @@ import {
   Loader2,
   Users,
   Database,
+  Fingerprint,
 } from 'lucide-react';
 import {
   listAccounts,
   loginAccount,
+  loginWithBiometric,
   registerAccount,
   hasLegacyUnencryptedData,
 } from '../utils/vaultStorage';
+import { isBiometricAvailable, offerBrowserPasswordSave } from '../utils/biometricAuth';
 import { evaluatePasswordStrength } from '../utils/vaultCrypto';
 
 export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
@@ -25,6 +28,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
   const [loadingList, setLoadingList] = useState(true);
   const [mode, setMode] = useState('login'); // 'login' | 'register'
   const [legacyExists, setLegacyExists] = useState(false);
+  const [bioSupported, setBioSupported] = useState(false);
 
   // Form states
   const [username, setUsername] = useState('');
@@ -33,14 +37,17 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
   const [employeeName, setEmployeeName] = useState('');
   const [employeeCode, setEmployeeCode] = useState('');
   const [department, setDepartment] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [importLegacy, setImportLegacy] = useState(true);
 
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [bioBusy, setBioBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setLegacyExists(hasLegacyUnencryptedData());
+    isBiometricAvailable().then(setBioSupported).catch(() => setBioSupported(false));
     listAccounts()
       .then((list) => {
         setAccounts(list);
@@ -55,8 +62,27 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
       .finally(() => setLoadingList(false));
   }, []);
 
+  const selectedAccount = accounts.find(
+    (a) => a.displayUsername.toLowerCase() === username.trim().toLowerCase()
+  );
+  const canUseBiometric = mode === 'login' && bioSupported && Boolean(selectedAccount?.biometricEnabled);
+
   const strength = evaluatePasswordStrength(password);
   const strengthColors = ['bg-red-500', 'bg-orange-500', 'bg-amber-500', 'bg-sky-500', 'bg-emerald-600'];
+
+  const handleBiometricLogin = async () => {
+    if (!selectedAccount) return;
+    setError('');
+    setBioBusy(true);
+    try {
+      const session = await loginWithBiometric(selectedAccount.displayUsername, { rememberMe });
+      onAuthenticated(session);
+    } catch (err) {
+      setError(err?.message || 'تعذر التحقق بالبصمة — يمكنك الدخول بكلمة المرور');
+    } finally {
+      setBioBusy(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -64,7 +90,8 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
     setBusy(true);
     try {
       if (mode === 'login') {
-        const session = await loginAccount(username, password);
+        const session = await loginAccount(username, password, { rememberMe });
+        await offerBrowserPasswordSave(username.trim(), password, session.account.employeeLabel);
         setPassword('');
         onAuthenticated(session);
       } else {
@@ -81,7 +108,9 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
           employeeCode,
           department,
           importLegacy: legacyExists && importLegacy,
+          rememberMe,
         });
+        await offerBrowserPasswordSave(username.trim(), password, session.account.employeeLabel);
         setPassword('');
         setConfirmPassword('');
         onAuthenticated(session);
@@ -149,7 +178,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <form onSubmit={handleSubmit} method="post" className="p-5 space-y-3.5">
             {loadingList ? (
               <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-navy" />
@@ -174,18 +203,43 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                               setUsername(acc.displayUsername);
                               setError('');
                             }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 transition ${
                               active
                                 ? 'bg-navy text-white border-navy'
                                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                             }`}
                           >
-                            {acc.employeeLabel}
+                            {acc.biometricEnabled && (
+                              <Fingerprint className={`w-3.5 h-3.5 ${active ? 'text-emerald-300' : 'text-emerald-600'}`} />
+                            )}
+                            <span>{acc.employeeLabel}</span>
                           </button>
                         );
                       })}
                     </div>
                   </div>
+                )}
+
+                {/* Biometric 1-tap login button */}
+                {canUseBiometric && (
+                  <button
+                    type="button"
+                    disabled={bioBusy || busy}
+                    onClick={handleBiometricLogin}
+                    className="w-full py-3.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-md transition disabled:opacity-60"
+                  >
+                    {bioBusy ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        جاري التحقق من البصمة...
+                      </>
+                    ) : (
+                      <>
+                        <Fingerprint className="w-5 h-5" />
+                        الدخول بالبصمة / الوجه ({selectedAccount.employeeLabel})
+                      </>
+                    )}
+                  </button>
                 )}
 
                 {mode === 'login' && accounts.length === 0 && (
@@ -198,6 +252,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   <label className="block text-xs font-bold text-slate-700 mb-1">اسم المستخدم (أو الكود الوظيفي)</label>
                   <input
                     type="text"
+                    name="username"
                     required
                     autoComplete="username"
                     value={username}
@@ -250,6 +305,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   <div className="relative">
                     <input
                       type={showPass ? 'text' : 'password'}
+                      name="password"
                       required
                       minLength={mode === 'register' ? 8 : 1}
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -301,6 +357,19 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   </div>
                 )}
 
+                {/* Remember Me checkbox */}
+                <label className="flex items-start gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-navy shrink-0"
+                  />
+                  <div className="text-[11px] text-slate-700 leading-relaxed">
+                    <span className="font-extrabold text-navy">تذكرني على هذا الجهاز</span> (دخول مباشر بدون إعادة كتابة كلمة المرور — يحفظ مفتاحًا غير قابل للاستخراج فقط).
+                  </div>
+                </label>
+
                 {mode === 'register' && legacyExists && (
                   <label className="flex items-start gap-2 bg-emerald-50 border border-emerald-200 rounded-xl p-3 cursor-pointer">
                     <input
@@ -324,7 +393,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
 
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || bioBusy}
                   className="w-full py-3 rounded-xl bg-navy hover:bg-navy-dark text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 transition"
                 >
                   {busy ? (
@@ -352,9 +421,9 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         {/* Security Assurance Footer */}
         <div className="grid grid-cols-3 gap-2 text-center text-[10px] text-slate-300">
           <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
-            <Lock className="w-4 h-4 mx-auto text-emerald-400" />
-            <div className="font-bold text-white">تشفير AES-256</div>
-            <div>مفتاح مشتق محليًا</div>
+            <Fingerprint className="w-4 h-4 mx-auto text-emerald-400" />
+            <div className="font-bold text-white">بصمة وAES-256</div>
+            <div>فتح سريع وآمن</div>
           </div>
           <div className="bg-white/5 border border-white/10 rounded-xl p-2 space-y-1">
             <Database className="w-4 h-4 mx-auto text-sky-400" />
