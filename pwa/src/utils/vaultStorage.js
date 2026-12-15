@@ -24,6 +24,7 @@ import {
   cloudSaveFullVault,
   cloudChangePassword,
   cloudDeleteAccount,
+  cloudResetPassword,
 } from './cloudApi.js';
 
 const VAULT_DB_NAME = 'PregoSecureVaultDB';
@@ -476,6 +477,20 @@ export async function loginAccount(username, password, { rememberMe = false } = 
     if (err?.isNetworkError) {
       return loginAccountLocalFallback(username, password, { rememberMe });
     }
+    if (err?.status === 401) {
+      // Check if user has a pre-v6 local account on this device that hasn't migrated to D1 yet
+      const dbCheck = await openVaultDB();
+      let hasLocal = false;
+      try {
+        hasLocal = Boolean(await idbGet(dbCheck, ACCOUNTS_STORE, usernameKey));
+      } finally {
+        dbCheck.close();
+      }
+      if (hasLocal) {
+        const localRes = await loginAccountLocalFallback(username, password, { rememberMe });
+        return { ...localRes, needsCloudMigration: true };
+      }
+    }
     throw err;
   }
 
@@ -595,6 +610,137 @@ export async function pushFullVaultToCloud(aesKey, currentData, meta = {}) {
   };
   await cloudSaveFullVault(fullVault, meta);
   return true;
+}
+
+export async function migrateLocalAccountToCloud({ inviteCode, usernameKey, aesKey, currentData }) {
+  const db = await openVaultDB();
+  let acc;
+  try {
+    acc = await idbGet(db, ACCOUNTS_STORE, usernameKey);
+  } finally {
+    db.close();
+  }
+  if (!acc) throw new Error('الحساب المحلي غير موجود');
+
+  const initialVault = {
+    encryptedConfig: await encryptJson(aesKey, currentData.cfg),
+    encryptedCheckins: await encryptJson(aesKey, currentData.checkins),
+    encryptedRange: await encryptJson(aesKey, currentData.range),
+    encryptedTimeline: currentData.compactTimeline ? await encryptJson(aesKey, currentData.compactTimeline) : null,
+  };
+
+  await cloudRegister({
+    inviteCode: String(inviteCode || '').trim(),
+    username: acc.displayUsername,
+    employeeLabel: currentData.cfg.employee?.name || acc.employeeLabel || acc.displayUsername,
+    kdfSalt: acc.salt,
+    kdfIterations: acc.iterations,
+    clientVerifier: acc.verifier,
+    initialVault,
+  });
+
+  return { ok: true };
+}
+
+export async function resetAccountPassword({ inviteCode, username, newPassword, rememberMe = true }) {
+  const err = validateUsername(username);
+  if (err) throw new Error(err);
+  if (!inviteCode || !String(inviteCode).trim()) {
+    throw new Error('أدخل كود الدعوة المطلوب لإعادة تعيين كلمة المرور');
+  }
+  if (!newPassword || newPassword.length < 8) {
+    throw new Error('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل');
+  }
+
+  const usernameKey = normalizeUsername(username);
+  const initialCfg = structuredClone(DEFAULT_CONFIG);
+  const initialCheckins = [];
+  const initialRange = { start: '2026-09-24', end: todayIso() };
+  const initialTimeline = null;
+
+  const salt = randomBytes(SALT_BYTES);
+  const kdfSaltB64 = bytesToB64(salt);
+  const { aesKey, verifier, iterations } = await deriveKeyAndVerifier(newPassword, salt);
+
+  const encryptedConfig = await encryptJson(aesKey, initialCfg);
+  const encryptedCheckins = await encryptJson(aesKey, initialCheckins);
+  const encryptedRange = await encryptJson(aesKey, initialRange);
+
+  const cloudRes = await cloudResetPassword({
+    inviteCode: String(inviteCode).trim(),
+    username: username.trim(),
+    kdfSalt: kdfSaltB64,
+    kdfIterations: iterations,
+    clientVerifier: verifier,
+    initialVault: {
+      encryptedConfig,
+      encryptedCheckins,
+      encryptedRange,
+      encryptedTimeline: null,
+    },
+  });
+
+  const db = await openVaultDB();
+  try {
+    const accountRecord = {
+      usernameKey,
+      displayUsername: cloudRes.account?.displayUsername || username.trim(),
+      employeeLabel: cloudRes.account?.employeeLabel || username.trim(),
+      salt: kdfSaltB64,
+      verifier,
+      iterations,
+      failedAttempts: 0,
+      lockUntil: 0,
+      autoLockMin: cloudRes.account?.autoLockMin ?? 15,
+      biometricEnabled: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const vaultRecord = {
+      usernameKey,
+      encryptedConfig,
+      encryptedCheckins,
+      encryptedRange,
+      encryptedTimeline: null,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await idbPut(db, ACCOUNTS_STORE, accountRecord);
+    await idbPut(db, VAULTS_STORE, vaultRecord);
+    await idbDelete(db, BIOMETRICS_STORE, usernameKey);
+
+    if (rememberMe) {
+      await idbPut(db, SESSIONS_STORE, {
+        id: 'active',
+        usernameKey,
+        aesKey,
+        expiresAt: Date.now() + REMEMBER_TTL_MS,
+      });
+    } else {
+      await idbDelete(db, SESSIONS_STORE, 'active');
+    }
+
+    return {
+      account: {
+        usernameKey: accountRecord.usernameKey,
+        displayUsername: accountRecord.displayUsername,
+        employeeLabel: accountRecord.employeeLabel,
+        autoLockMin: accountRecord.autoLockMin,
+        biometricEnabled: false,
+      },
+      aesKey,
+      remembered: Boolean(rememberMe),
+      cloudSynced: true,
+      data: {
+        cfg: initialCfg,
+        checkins: initialCheckins,
+        range: initialRange,
+        compactTimeline: initialTimeline,
+      },
+    };
+  } finally {
+    db.close();
+  }
 }
 
 export async function restoreRememberedSession() {

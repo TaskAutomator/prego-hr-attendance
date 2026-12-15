@@ -92,3 +92,10 @@ export function cloudDeleteAccount(clientVerifier) {
     body: JSON.stringify({ clientVerifier }),
   });
 }
+
+export function cloudResetPassword(payload) {
+  return apiFetch('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

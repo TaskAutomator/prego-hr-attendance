@@ -12,12 +12,15 @@ import {
   Users,
   Fingerprint,
   Ticket,
+  ArrowRight,
+  RotateCcw,
 } from 'lucide-react';
 import {
   listAccounts,
   loginAccount,
   loginWithBiometric,
   registerAccount,
+  resetAccountPassword,
   hasLegacyUnencryptedData,
 } from '../utils/vaultStorage';
 import { isBiometricAvailable, offerBrowserPasswordSave } from '../utils/biometricAuth';
@@ -26,7 +29,7 @@ import { evaluatePasswordStrength } from '../utils/vaultCrypto';
 export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
   const [accounts, setAccounts] = useState([]);
   const [loadingList, setLoadingList] = useState(true);
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'reset'
   const [legacyExists, setLegacyExists] = useState(false);
   const [bioSupported, setBioSupported] = useState(false);
 
@@ -93,7 +96,7 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         await offerBrowserPasswordSave(username.trim(), password, session.account.employeeLabel);
         setPassword('');
         onAuthenticated(session);
-      } else {
+      } else if (mode === 'register') {
         if (!inviteCode.trim()) {
           throw new Error('أدخل كود الدعوة المطلوب لإنشاء الحساب');
         }
@@ -116,6 +119,28 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
         await offerBrowserPasswordSave(username.trim(), password, session.account.employeeLabel);
         setPassword('');
         setConfirmPassword('');
+        setInviteCode('');
+        onAuthenticated(session);
+      } else if (mode === 'reset') {
+        if (!inviteCode.trim()) {
+          throw new Error('أدخل كود الدعوة المطلوب لإعادة تعيين كلمة المرور');
+        }
+        if (!strength.valid) {
+          throw new Error('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل');
+        }
+        if (password !== confirmPassword) {
+          throw new Error('كلمتا المرور غير متطابقتين');
+        }
+        const session = await resetAccountPassword({
+          inviteCode: inviteCode.trim(),
+          username,
+          newPassword: password,
+          rememberMe,
+        });
+        await offerBrowserPasswordSave(username.trim(), password, session.account.employeeLabel);
+        setPassword('');
+        setConfirmPassword('');
+        setInviteCode('');
         onAuthenticated(session);
       }
     } catch (err) {
@@ -148,38 +173,61 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
 
         {/* Auth Card */}
         <div className="bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200">
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-2 bg-slate-100 p-1.5 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-              className={`py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                mode === 'login' ? 'bg-navy text-white shadow-xs' : 'text-slate-600 hover:text-navy'
-              }`}
-            >
-              <LogIn className="w-4 h-4" />
-              تسجيل الدخول
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setUsername('');
-                setPassword('');
-                setConfirmPassword('');
-                setError('');
-              }}
-              className={`py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                mode === 'register' ? 'bg-navy text-white shadow-xs' : 'text-slate-600 hover:text-navy'
-              }`}
-            >
-              <UserPlus className="w-4 h-4" />
-              حساب موظف جديد
-            </button>
-          </div>
+          {mode !== 'reset' ? (
+            <div className="grid grid-cols-2 bg-slate-100 p-1.5 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                }}
+                className={`py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                  mode === 'login' ? 'bg-navy text-white shadow-xs' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                <LogIn className="w-4 h-4" />
+                تسجيل الدخول
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setUsername('');
+                  setPassword('');
+                  setConfirmPassword('');
+                  setInviteCode('');
+                  setError('');
+                }}
+                className={`py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                  mode === 'register' ? 'bg-navy text-white shadow-xs' : 'text-slate-600 hover:text-navy'
+                }`}
+              >
+                <UserPlus className="w-4 h-4" />
+                حساب موظف جديد
+              </button>
+            </div>
+          ) : (
+            <div className="bg-slate-100 px-4 py-3 flex items-center justify-between border-b border-slate-200">
+              <h2 className="text-sm font-extrabold text-navy flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4" />
+                إعادة تعيين كلمة المرور
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setPassword('');
+                  setConfirmPassword('');
+                  setInviteCode('');
+                  setError('');
+                }}
+                className="text-xs font-bold text-slate-600 hover:text-navy flex items-center gap-1"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                العودة للدخول
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} method="post" className="p-5 space-y-3.5">
             {loadingList ? (
@@ -249,7 +297,13 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   </div>
                 )}
 
-                {mode === 'register' && (
+                {mode === 'reset' && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs text-amber-900 leading-relaxed">
+                    أدخل كود الدعوة واسم المستخدم لتعيين كلمة مرور جديدة (سيتم بدء سجل فارغ جديد ويمكنك إعادة رفع ملف الـ Timeline بعد الدخول).
+                  </div>
+                )}
+
+                {(mode === 'register' || mode === 'reset') && (
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Ticket className="w-3.5 h-3.5 text-amber-600" />
@@ -321,17 +375,19 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">كلمة المرور</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {mode === 'reset' ? 'كلمة المرور الجديدة' : 'كلمة المرور'}
+                  </label>
                   <div className="relative">
                     <input
                       type={showPass ? 'text' : 'password'}
                       name="password"
                       required
-                      minLength={mode === 'register' ? 8 : 1}
+                      minLength={mode === 'login' ? 1 : 8}
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'register' ? '8 أحرف على الأقل' : 'أدخل كلمة المرور'}
+                      placeholder={mode === 'login' ? 'أدخل كلمة المرور' : '8 أحرف على الأقل'}
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-navy/30"
                     />
                     <button
@@ -344,7 +400,25 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                     </button>
                   </div>
 
-                  {mode === 'register' && password.length > 0 && (
+                  {mode === 'login' && (
+                    <div className="mt-1.5 text-left">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset');
+                          setPassword('');
+                          setConfirmPassword('');
+                          setInviteCode('');
+                          setError('');
+                        }}
+                        className="text-xs font-bold text-navy hover:underline"
+                      >
+                        نسيت كلمة المرور؟
+                      </button>
+                    </div>
+                  )}
+
+                  {mode !== 'login' && password.length > 0 && (
                     <div className="mt-1.5 space-y-1">
                       <div className="grid grid-cols-4 gap-1 h-1.5">
                         {[0, 1, 2, 3].map((i) => (
@@ -361,9 +435,11 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                   )}
                 </div>
 
-                {mode === 'register' && (
+                {mode !== 'login' && (
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">تأكيد كلمة المرور</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {mode === 'reset' ? 'تأكيد كلمة المرور الجديدة' : 'تأكيد كلمة المرور'}
+                    </label>
                     <input
                       type={showPass ? 'text' : 'password'}
                       required
@@ -421,6 +497,11 @@ export default function AuthScreen({ onAuthenticated, hasPendingTeam }) {
                     <>
                       <Lock className="w-4 h-4" />
                       تسجيل الدخول
+                    </>
+                  ) : mode === 'reset' ? (
+                    <>
+                      <RotateCcw className="w-4 h-4" />
+                      تعيين كلمة المرور والدخول
                     </>
                   ) : (
                     <>

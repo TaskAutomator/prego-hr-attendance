@@ -46,6 +46,7 @@ import {
   pullCloudVault,
   pushFullVaultToCloud,
   refreshCloudCookieSilently,
+  migrateLocalAccountToCloud,
 } from './utils/vaultStorage';
 import {
   safeJsonParse,
@@ -92,6 +93,9 @@ export default function App() {
   const [logSearch, setLogSearch] = useState('');
 
   const [pendingTeamCfg, setPendingTeamCfg] = useState(null);
+  const [needsCloudMigration, setNeedsCloudMigration] = useState(false);
+  const [migrationCode, setMigrationCode] = useState('');
+  const [migrating, setMigrating] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -114,6 +118,8 @@ export default function App() {
       setEditingRecord(null);
       setShowGpsModal(false);
       setRouteModal(null);
+      setNeedsCloudMigration(false);
+      setMigrationCode('');
       setActiveTab('dashboard');
       if (reason) showToast(reason);
     },
@@ -204,13 +210,14 @@ export default function App() {
     };
   }, [session, lockVault]);
 
-  const handleAuthenticated = async ({ account, aesKey, remembered, cloudSynced, cloudVerifier, data }) => {
+  const handleAuthenticated = async ({ account, aesKey, remembered, cloudSynced, needsCloudMigration: needsMig, cloudVerifier, data }) => {
     setCfg(data.cfg);
     setCheckins(data.checkins);
     setRange(data.range);
     setCompactTimeline(data.compactTimeline);
     setSession({ account, aesKey, remembered: Boolean(remembered) });
     setSyncStatus(cloudSynced ? 'synced' : 'offline');
+    setNeedsCloudMigration(Boolean(needsMig));
     setActiveTab('dashboard');
     lastActivityRef.current = Date.now();
     showToast(
@@ -258,6 +265,28 @@ export default function App() {
     } catch {
       setSyncStatus('offline');
       showToast('تعذرت المزامنة — أعد تسجيل الدخول بكلمة المرور أو تحقق من الإنترنت', 'error');
+    }
+  };
+
+  const handleMigrateToCloud = async (e) => {
+    e.preventDefault();
+    if (!session || !migrationCode.trim()) return;
+    setMigrating(true);
+    try {
+      await migrateLocalAccountToCloud({
+        inviteCode: migrationCode.trim(),
+        usernameKey: session.account.usernameKey,
+        aesKey: session.aesKey,
+        currentData: { cfg, checkins, range, compactTimeline },
+      });
+      setNeedsCloudMigration(false);
+      setMigrationCode('');
+      setSyncStatus('synced');
+      showToast('تم تفعيل المزامنة السحابية ورفع بياناتك بنجاح ✓');
+    } catch (err) {
+      showToast(err?.message || 'تعذر تفعيل المزامنة — تأكد من كود الدعوة', 'error');
+    } finally {
+      setMigrating(false);
     }
   };
 
@@ -672,6 +701,37 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Local-to-Cloud Migration Banner for pre-v6 local accounts */}
+      {needsCloudMigration && (
+        <form onSubmit={handleMigrateToCloud} className="mx-4 mt-3 p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 shadow-xs space-y-2">
+          <div className="flex items-start gap-2">
+            <Cloud className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs font-bold text-amber-950 leading-relaxed">
+              هذا الحساب محفوظ محليًا على هذا الجهاز فقط — أدخل كود الدعوة لرفعه ومزامنته على باقي أجهزتك بدون فقد أي بيانات.
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              required
+              autoComplete="off"
+              value={migrationCode}
+              onChange={(e) => setMigrationCode(e.target.value)}
+              placeholder="أدخل كود الدعوة"
+              className="flex-1 px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-bold"
+              dir="ltr"
+            />
+            <button
+              type="submit"
+              disabled={migrating}
+              className="px-3.5 py-2 rounded-xl bg-navy text-white text-xs font-bold shrink-0 disabled:opacity-60"
+            >
+              {migrating ? 'جاري الرفع...' : 'تفعيل المزامنة'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Shared Team Config Banner */}
       {pendingTeamCfg && (
