@@ -442,11 +442,59 @@ export function encodeTeamConfig(cfg) {
 }
 
 export function decodeTeamConfig(encoded) {
+  if (typeof encoded !== 'string' || encoded.length > 40000) {
+    throw new Error('Invalid team config size');
+  }
   const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(b64);
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
   const json = new TextDecoder().decode(bytes);
-  const parsed = JSON.parse(json);
-  if (!parsed || !Array.isArray(parsed.locations)) throw new Error('Invalid team config');
-  return parsed;
+  const parsed = JSON.parse(json, (key, value) =>
+    key === '__proto__' || key === 'constructor' || key === 'prototype' ? undefined : value
+  );
+  if (!parsed || !Array.isArray(parsed.locations) || parsed.locations.length > 200) {
+    throw new Error('Invalid team config');
+  }
+
+  // Strictly whitelist & sanitize every field
+  const cleanLocations = parsed.locations
+    .filter((l) => l && typeof l.name === 'string' && Number.isFinite(Number(l.lat)) && Number.isFinite(Number(l.lon)))
+    .map((l, idx) => ({
+      id: String(l.id || `LOC_${idx}`).slice(0, 64),
+      name: String(l.name).trim().slice(0, 120),
+      lat: Math.max(-90, Math.min(90, Number(l.lat))),
+      lon: Math.max(-180, Math.min(180, Number(l.lon))),
+      radius_m: Math.max(50, Math.min(3000, Number(l.radius_m) || 400)),
+      active: l.active !== false,
+      kind: ['office', 'factory', 'branch'].includes(l.kind) ? l.kind : 'branch',
+    }));
+
+  if (!cleanLocations.length) throw new Error('No valid locations in team config');
+
+  const cleanHolidays = {};
+  if (parsed.official_holidays && typeof parsed.official_holidays === 'object') {
+    for (const [k, v] of Object.entries(parsed.official_holidays)) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'string') {
+        cleanHolidays[k] = v.trim().slice(0, 120);
+      }
+    }
+  }
+
+  return {
+    v: 1,
+    company: typeof parsed.company === 'string' ? parsed.company.trim().slice(0, 120) : undefined,
+    thresholds: parsed.thresholds && typeof parsed.thresholds === 'object'
+      ? {
+          main_office_min_hours: Math.max(0.5, Math.min(12, Number(parsed.thresholds.main_office_min_hours) || 3)),
+          branch_mission_min_hours: Math.max(0.15, Math.min(8, Number(parsed.thresholds.branch_mission_min_hours) || 0.75)),
+          pass_by_min_hours: Math.max(0.05, Math.min(2, Number(parsed.thresholds.pass_by_min_hours) || 0.2)),
+          min_workday_gps_points_09_18: Math.max(1, Math.min(50, Number(parsed.thresholds.min_workday_gps_points_09_18) || 3)),
+        }
+      : undefined,
+    locations: cleanLocations,
+    official_holidays: cleanHolidays,
+    report_options: parsed.report_options && typeof parsed.report_options === 'object'
+      ? { deduct_weekend_missions_as_comp_off: parsed.report_options.deduct_weekend_missions_as_comp_off !== false }
+      : undefined,
+  };
 }

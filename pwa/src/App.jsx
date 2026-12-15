@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   LayoutDashboard,
   CalendarOff,
@@ -17,6 +17,8 @@ import {
   Building2,
   Users,
   UserCheck,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   extractCompactTimeline,
@@ -27,16 +29,20 @@ import {
   decodeTeamConfig,
 } from './utils/timelineEngine';
 import {
-  loadConfig,
-  saveConfig,
-  loadCheckins,
-  saveCheckins,
-  loadRange,
-  saveRange,
-  loadCompactTimeline,
-  saveCompactTimeline,
-} from './utils/storage';
+  saveEncryptedSlice,
+  updateAutoLockMinutes,
+  changeAccountPassword,
+  deleteAccountAndWipe,
+  mergeWithDefaultConfig,
+} from './utils/vaultStorage';
+import {
+  safeJsonParse,
+  encryptPortableBackup,
+  decryptPortableBackup,
+} from './utils/vaultCrypto';
+import { DEFAULT_CONFIG } from './data/defaultConfig';
 import { exportHrExcel, buildWhatsAppSummary } from './utils/excelExporter';
+import AuthScreen from './components/AuthScreen';
 import StatusBadge from './components/StatusBadge';
 import EditDayModal from './components/EditDayModal';
 import GpsCheckinModal from './components/GpsCheckinModal';
@@ -50,12 +56,17 @@ const TABS = [
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ];
 
+const MAX_TIMELINE_BYTES = 150 * 1024 * 1024; // 150 MB guard
+
 export default function App() {
+  // Active authenticated session (kept ONLY in RAM, wiped on lock/close)
+  const [session, setSession] = useState(null); // { account, aesKey }
+
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [cfg, setCfg] = useState(() => loadConfig());
-  const [checkins, setCheckins] = useState(() => loadCheckins());
+  const [cfg, setCfg] = useState(() => structuredClone(DEFAULT_CONFIG));
+  const [checkins, setCheckins] = useState([]);
   const [compactTimeline, setCompactTimeline] = useState(null);
-  const [range, setRange] = useState(() => loadRange('2026-09-24', todayIso()));
+  const [range, setRange] = useState({ start: '2026-09-24', end: todayIso() });
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -69,17 +80,29 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState(null);
   const [toast, setToast] = useState(null);
 
-  const showToast = (msg, type = 'success') => {
+  const lastActivityRef = useRef(Date.now());
+
+  const showToast = useCallback((msg, type = 'success') => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 3400);
-  };
+    setTimeout(() => setToast(null), 3600);
+  }, []);
 
+  const lockVault = useCallback(
+    (reason = 'تم قفل الخزنة ومسح البيانات من الذاكرة المؤقتة') => {
+      setSession(null);
+      setCfg(structuredClone(DEFAULT_CONFIG));
+      setCheckins([]);
+      setCompactTimeline(null);
+      setEditingRecord(null);
+      setShowGpsModal(false);
+      setActiveTab('dashboard');
+      if (reason) showToast(reason);
+    },
+    [showToast]
+  );
+
+  // Detect shared team config hash + PWA install prompt
   useEffect(() => {
-    loadCompactTimeline().then((saved) => {
-      if (saved) setCompactTimeline(saved);
-    });
-
-    // Detect shared team config in URL hash (#team=...)
     const checkTeamHash = () => {
       const hash = window.location.hash || '';
       const match = hash.match(/^#team=(.+)$/);
@@ -104,16 +127,67 @@ export default function App() {
       window.removeEventListener('beforeinstallprompt', onPrompt);
       window.removeEventListener('hashchange', checkTeamHash);
     };
-  }, []);
+  }, [showToast]);
+
+  // Auto-lock on idle inactivity
+  useEffect(() => {
+    if (!session) return;
+    lastActivityRef.current = Date.now();
+    const limitMs = Math.max(1, Number(session.account.autoLockMin) || 15) * 60 * 1000;
+
+    const touch = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const checkIdle = () => {
+      if (Date.now() - lastActivityRef.current >= limitMs) {
+        lockVault('تم قفل الجلسة تلقائيًا بعد فترة خمول لحماية بياناتك');
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkIdle();
+    };
+
+    const events = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, touch, { passive: true }));
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = setInterval(checkIdle, 15000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, touch));
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(timer);
+    };
+  }, [session, lockVault]);
+
+  const handleAuthenticated = ({ account, aesKey, data }) => {
+    setCfg(data.cfg);
+    setCheckins(data.checkins);
+    setRange(data.range);
+    setCompactTimeline(data.compactTimeline);
+    setSession({ account, aesKey });
+    setActiveTab('dashboard');
+    lastActivityRef.current = Date.now();
+    showToast(`مرحبًا ${account.employeeLabel} — تم فتح خزنتك المشفّرة`);
+  };
 
   const updateCfg = (next) => {
     setCfg(next);
-    saveConfig(next);
+    if (session) {
+      const nextLabel = next.employee?.name?.trim() || session.account.displayUsername;
+      if (nextLabel !== session.account.employeeLabel) {
+        setSession((s) => (s ? { ...s, account: { ...s.account, employeeLabel: nextLabel } } : null));
+      }
+      saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedConfig', next, {
+        employeeLabel: nextLabel,
+      }).catch(() => showToast('تعذر حفظ الإعدادات المشفّرة', 'error'));
+    }
   };
 
   const updateRange = (next) => {
     setRange(next);
-    saveRange(next);
+    if (session) {
+      saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedRange', next).catch(() => {});
+    }
   };
 
   const clearTeamHash = () => {
@@ -138,7 +212,7 @@ export default function App() {
     updateCfg(merged);
     setPendingTeamCfg(null);
     clearTeamHash();
-    showToast(`تم تحديث فروع وإعدادات الفريق (${newLocs.length} موقعًا) بدون المساس ببياناتك الشخصية`);
+    showToast(`تم تحديث فروع وإعدادات الفريق (${newLocs.length} موقعًا) داخل خزنتك المشفّرة`);
   };
 
   const dismissPendingTeamConfig = () => {
@@ -148,19 +222,27 @@ export default function App() {
 
   const handleImportTimeline = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !session) return;
+    if (file.size > MAX_TIMELINE_BYTES) {
+      showToast('حجم الملف أكبر من الحد المسموح (150 ميجابايت)', 'error');
+      e.target.value = '';
+      return;
+    }
     setImporting(true);
     try {
       const text = await file.text();
-      const raw = JSON.parse(text);
+      const raw = safeJsonParse(text);
+      if (!raw || (!Array.isArray(raw.semanticSegments) && !Array.isArray(raw.rawSignals))) {
+        throw new Error('bad-schema');
+      }
       const compact = extractCompactTimeline(raw);
-      await saveCompactTimeline(compact);
+      await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedTimeline', compact);
       setCompactTimeline(compact);
       if (compact.maxDate) {
         updateRange({ start: range.start <= compact.maxDate ? range.start : compact.minDate, end: compact.maxDate });
       }
-      const homeNote = compact.detectedHome ? ' + تم التعرف على منزلك تلقائيًا' : '';
-      showToast(`تم تحليل الملف بنجاح (${compact.visitCount} زيارة${homeNote})`);
+      const homeNote = compact.detectedHome ? ' + تم تشفير منزلك تلقائيًا' : '';
+      showToast(`تم التحليل والتشفير بنجاح (${compact.visitCount} زيارة${homeNote})`);
     } catch {
       showToast('تعذر قراءة الملف — تأكد أنه ملف المخطط الزمني JSON من خرائط جوجل', 'error');
     } finally {
@@ -170,9 +252,9 @@ export default function App() {
   };
 
   const records = useMemo(() => {
-    if (!range.start || !range.end || range.start > range.end) return [];
+    if (!session || !range.start || !range.end || range.start > range.end) return [];
     return evaluateRecords(compactTimeline, cfg, range.start, range.end, checkins);
-  }, [compactTimeline, cfg, range, checkins]);
+  }, [session, compactTimeline, cfg, range, checkins]);
 
   const summary = useMemo(() => summarizeRecords(records, cfg), [records, cfg]);
   const mainOffice = useMemo(() => getMainOffice(cfg), [cfg]);
@@ -197,11 +279,13 @@ export default function App() {
   const handleAddCheckin = (ci) => {
     const next = [ci, ...checkins];
     setCheckins(next);
-    saveCheckins(next);
+    if (session) {
+      saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedCheckins', next).catch(() => {});
+    }
     if (ci.dateStr > range.end) {
       updateRange({ ...range, end: ci.dateStr });
     }
-    showToast(`تم تسجيل تواجدك في: ${ci.locationName}`);
+    showToast(`تم تسجيل وتشفير تواجدك في: ${ci.locationName}`);
   };
 
   const handleExportExcel = async (concise) => {
@@ -224,7 +308,7 @@ export default function App() {
         await navigator.share({ title: 'ملخص الحضور والإجازات للـ HR', text });
         return;
       } catch {
-        // fallback to clipboard
+        // fallback
       }
     }
     try {
@@ -233,6 +317,77 @@ export default function App() {
     } catch {
       showToast('تعذر النسخ التلقائي', 'error');
     }
+  };
+
+  // Security handlers for SettingsTab
+  const handleChangePassword = async (currentPassword, newPassword) => {
+    if (!session) return;
+    const { aesKey: newAesKey } = await changeAccountPassword(
+      session.account.usernameKey,
+      currentPassword,
+      newPassword,
+      { cfg, checkins, range, compactTimeline }
+    );
+    setSession((s) => (s ? { ...s, aesKey: newAesKey } : null));
+    showToast('تم تغيير كلمة المرور وإعادة تشفير خزنتك بالكامل');
+  };
+
+  const handleUpdateAutoLock = async (minutes) => {
+    if (!session) return;
+    await updateAutoLockMinutes(session.account.usernameKey, minutes);
+    setSession((s) => (s ? { ...s, account: { ...s.account, autoLockMin: minutes } } : null));
+    showToast(`تم ضبط القفل التلقائي على ${minutes} دقائق`);
+  };
+
+  const handleExportEncryptedBackup = async (backupPassword) => {
+    const encryptedObj = await encryptPortableBackup(backupPassword, {
+      cfg,
+      checkins,
+      range,
+      compactTimeline,
+    });
+    const blob = new Blob([JSON.stringify(encryptedObj, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prego_vault_${session.account.usernameKey}_${todayIso()}.vault.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showToast('تم تنزيل نسخة احتياطية مشفّرة (AES-256)');
+  };
+
+  const handleImportEncryptedBackup = async (fileText, backupPassword) => {
+    if (!session) return;
+    const parsed = safeJsonParse(fileText);
+    const restored = await decryptPortableBackup(backupPassword, parsed);
+    const nextCfg = mergeWithDefaultConfig(restored.cfg);
+    const nextCheckins = Array.isArray(restored.checkins) ? restored.checkins : [];
+    const nextRange = restored.range?.start && restored.range?.end ? restored.range : range;
+    const nextTimeline = restored.compactTimeline || null;
+
+    await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedConfig', nextCfg);
+    await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedCheckins', nextCheckins);
+    await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedRange', nextRange);
+    await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedTimeline', nextTimeline);
+
+    setCfg(nextCfg);
+    setCheckins(nextCheckins);
+    setRange(nextRange);
+    setCompactTimeline(nextTimeline);
+    showToast('تم فك تشفير واستعادة النسخة الاحتياطية بنجاح');
+  };
+
+  const handleWipeTimeline = async () => {
+    if (!session) return;
+    await saveEncryptedSlice(session.account.usernameKey, session.aesKey, 'encryptedTimeline', null);
+    setCompactTimeline(null);
+    showToast('تم مسح بيانات الـ Timeline من خزنتك');
+  };
+
+  const handleDeleteAccount = async (password) => {
+    if (!session) return;
+    await deleteAccountAndWipe(session.account.usernameKey, password);
+    lockVault('تم حذف الحساب ومسح جميع بياناته نهائيًا من الجهاز');
   };
 
   const filteredLog = useMemo(() => {
@@ -260,8 +415,27 @@ export default function App() {
     }
   };
 
+  // --- MANDATORY AUTHENTICATION GATE ---
+  if (!session) {
+    return (
+      <>
+        {toast && (
+          <div
+            className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-lg text-xs font-bold flex items-center gap-2 max-w-[92vw] ${
+              toast.type === 'error' ? 'bg-red-600 text-white' : 'bg-slate-900 text-white'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{toast.msg}</span>
+          </div>
+        )}
+        <AuthScreen onAuthenticated={handleAuthenticated} hasPendingTeam={Boolean(pendingTeamCfg)} />
+      </>
+    );
+  }
+
   const maxBranchVisits = Math.max(1, ...summary.branchStats.map((b) => b.total));
-  const empName = cfg.employee?.name?.trim();
+  const empName = cfg.employee?.name?.trim() || session.account.displayUsername;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col max-w-2xl mx-auto shadow-xs border-x border-slate-200/70">
@@ -269,13 +443,14 @@ export default function App() {
       <header className="sticky top-0 z-30 bg-gradient-to-l from-navy to-navy-light text-white px-4 py-3.5 shadow-md">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="font-extrabold text-base truncate">
-              {empName ? `حضور: ${empName}` : 'حضور ومأموريات بريجو والصفا'}
+            <h1 className="font-extrabold text-base truncate flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">{empName}</span>
             </h1>
             <p className="text-[11px] text-sky-200 truncate">
               {compactTimeline
-                ? `بيانات محفوظة محليًا (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
-                : 'وضع محلي خاص 100% — ارفع المخطط الزمني أو سجل بالـ GPS'}
+                ? `خزنة مشفّرة (${compactTimeline.minDate} ← ${compactTimeline.maxDate})`
+                : 'خزنة مشفّرة AES-256 — ارفع الـ Timeline أو سجل بالـ GPS'}
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -286,7 +461,7 @@ export default function App() {
                   await installPrompt.userChoice;
                   setInstallPrompt(null);
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 shadow-xs"
+                className="px-2 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 shadow-xs"
               >
                 <Download className="w-3.5 h-3.5" />
                 تثبيت
@@ -297,7 +472,15 @@ export default function App() {
               className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1 border border-white/20"
             >
               <Navigation className="w-3.5 h-3.5 text-sky-300" />
-              تسجيل GPS
+              GPS
+            </button>
+            <button
+              onClick={() => lockVault()}
+              title="قفل الخزنة والخروج"
+              className="px-2.5 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 text-red-100 text-xs font-bold flex items-center gap-1 border border-red-300/30"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              قفل
             </button>
           </div>
         </div>
@@ -313,7 +496,7 @@ export default function App() {
                 تم استلام تحديث فروع وإعدادات الفريق ({pendingTeamCfg.locations?.length || 0} موقعًا)
               </div>
               <div className="text-[11px] text-slate-600">
-                سيتم تحديث قائمة الفروع والمسافات والعطلات الرسمية فقط دون المساس باسمك أو منزلك أو تعديلاتك.
+                سيتم تحديث قائمة الفروع والمسافات والعطلات الرسمية فقط دون المساس بحسابك أو منزلك أو تعديلاتك.
               </div>
             </div>
           </div>
@@ -352,8 +535,7 @@ export default function App() {
       <main className="flex-1 p-4 pb-24 space-y-4">
         {activeTab === 'dashboard' && (
           <>
-            {/* Quick Employee Setup Hint */}
-            {!empName && (
+            {!cfg.employee?.name?.trim() && (
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
@@ -372,11 +554,11 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="font-bold text-sm text-navy">استيراد المخطط الزمني (Timeline.json)</h2>
-                  <p className="text-[11px] text-slate-500">يُحلّل داخل موبايلك فقط ولا يُرفع لأي سيرفر</p>
+                  <p className="text-[11px] text-slate-500">يُحلّل ويُشفّر بـ AES-256 داخل موبايلك فقط ولا يُرفع لأي سيرفر</p>
                 </div>
                 <label className="px-3.5 py-2 rounded-xl bg-navy text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer hover:bg-navy-dark shrink-0 shadow-xs">
                   <Upload className="w-4 h-4" />
-                  {importing ? 'جاري التحليل...' : compactTimeline ? 'تحديث الملف' : 'اختر الملف'}
+                  {importing ? 'جاري التشفير...' : compactTimeline ? 'تحديث الملف' : 'اختر الملف'}
                   <input type="file" accept=".json,application/json" onChange={handleImportTimeline} className="hidden" disabled={importing} />
                 </label>
               </div>
@@ -719,7 +901,20 @@ export default function App() {
         )}
 
         {activeTab === 'settings' && (
-          <SettingsTab cfg={cfg} compactTimeline={compactTimeline} onUpdateCfg={updateCfg} onToast={showToast} />
+          <SettingsTab
+            cfg={cfg}
+            compactTimeline={compactTimeline}
+            account={session.account}
+            onUpdateCfg={updateCfg}
+            onToast={showToast}
+            onChangePassword={handleChangePassword}
+            onUpdateAutoLock={handleUpdateAutoLock}
+            onExportEncryptedBackup={handleExportEncryptedBackup}
+            onImportEncryptedBackup={handleImportEncryptedBackup}
+            onWipeTimeline={handleWipeTimeline}
+            onDeleteAccount={handleDeleteAccount}
+            onLockNow={() => lockVault()}
+          />
         )}
       </main>
 

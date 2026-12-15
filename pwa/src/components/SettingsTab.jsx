@@ -16,8 +16,12 @@ import {
   X,
   Home,
   Shield,
+  ShieldCheck,
+  Lock,
+  KeyRound,
   Crosshair,
   Loader2,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   AR_DAYS_JS,
@@ -33,7 +37,20 @@ function formatDist(m) {
   return m < 1000 ? `${Math.round(m)} م` : `${(m / 1000).toFixed(1)} كم`;
 }
 
-export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast }) {
+export default function SettingsTab({
+  cfg,
+  compactTimeline,
+  account,
+  onUpdateCfg,
+  onToast,
+  onChangePassword,
+  onUpdateAutoLock,
+  onExportEncryptedBackup,
+  onImportEncryptedBackup,
+  onWipeTimeline,
+  onDeleteAccount,
+  onLockNow,
+}) {
   // New branch form
   const [newBranchName, setNewBranchName] = useState('');
   const [newBranchCoords, setNewBranchCoords] = useState('');
@@ -58,6 +75,19 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
   // Holidays
   const [newHolDate, setNewHolDate] = useState('');
   const [newHolName, setNewHolName] = useState('');
+
+  // Security forms
+  const [showPassForm, setShowPassForm] = useState(false);
+  const [curPass, setCurPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmNewPass, setConfirmNewPass] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
+
+  const [backupPass, setBackupPass] = useState('');
+  const [showBackupBox, setShowBackupBox] = useState(false);
+
+  const [deletePass, setDeletePass] = useState('');
+  const [showDeleteBox, setShowDeleteBox] = useState(false);
 
   const mainOffice = getMainOffice(cfg);
   const locations = cfg.locations || [];
@@ -106,7 +136,8 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
     const updatedLocs = locations.map((b) =>
       b.id === id ? { ...b, active: b.active === false ? true : false } : b
     );
-    const nextMain = cfg.main_office_id === id && updatedLocs.find((b) => b.id === id)?.active === false ? '' : cfg.main_office_id;
+    const nextMain =
+      cfg.main_office_id === id && updatedLocs.find((b) => b.id === id)?.active === false ? '' : cfg.main_office_id;
     onUpdateCfg({ ...cfg, locations: updatedLocs, main_office_id: nextMain });
   };
 
@@ -192,7 +223,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
           await navigator.share({ title: `إعدادات فريق ${cfg.company}`, text: shareText, url });
           return;
         } catch {
-          // fallback to clipboard
+          // fallback
         }
       }
       await navigator.clipboard.writeText(url);
@@ -220,7 +251,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
       ...cfg,
       home: { ...(cfg.home || {}), lat: parsed[0], lon: parsed[1] },
     });
-    onToast('تم حفظ موقع المنزل محليًا على جهازك فقط');
+    onToast('تم حفظ موقع المنزل مشفّرًا داخل خزنتك فقط');
   };
 
   const addExclusion = (e) => {
@@ -243,7 +274,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
     onUpdateCfg({ ...cfg, personal_exclusions: nextEx });
     setNewExName('');
     setNewExCoords('');
-    onToast('تمت إضافة المكان المستبعد (محلي فقط)');
+    onToast('تمت إضافة المكان المستبعد (مشفّر داخل خزنتك)');
   };
 
   const removeExclusion = (idx) => {
@@ -280,55 +311,81 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
     });
   };
 
-  const exportSettings = () => {
-    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'prego_hr_settings_backup.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 3000);
-    onToast('تم تنزيل نسخة احتياطية كاملة من إعداداتك');
+  const handlePasswordSubmit = async (e) => {
+    e.preventDefault();
+    if (newPass.length < 8) {
+      onToast('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل', 'error');
+      return;
+    }
+    if (newPass !== confirmNewPass) {
+      onToast('كلمتا المرور غير متطابقتين', 'error');
+      return;
+    }
+    setSecBusy(true);
+    try {
+      await onChangePassword(curPass, newPass);
+      setCurPass('');
+      setNewPass('');
+      setConfirmNewPass('');
+      setShowPassForm(false);
+    } catch (err) {
+      onToast(err?.message || 'فشل تغيير كلمة المرور', 'error');
+    } finally {
+      setSecBusy(false);
+    }
   };
 
-  const importSettings = (e) => {
+  const handleExportVaultClick = async () => {
+    if (backupPass.length < 8) {
+      onToast('أدخل كلمة مرور (8 أحرف على الأقل) لتشفير النسخة الاحتياطية', 'error');
+      return;
+    }
+    setSecBusy(true);
+    try {
+      await onExportEncryptedBackup(backupPass);
+      setBackupPass('');
+    } catch (err) {
+      onToast(err?.message || 'تعذر تصدير النسخة المشفّرة', 'error');
+    } finally {
+      setSecBusy(false);
+    }
+  };
+
+  const handleImportVaultFile = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        let normalized = parsed;
-        if (!Array.isArray(parsed.locations) && parsed.main_office && Array.isArray(parsed.branches_and_factories)) {
-          // Graceful migration from v1 backup
-          normalized = {
-            ...structuredClone(DEFAULT_CONFIG),
-            ...parsed,
-            main_office_id: parsed.main_office.id,
-            locations: [
-              { ...parsed.main_office, active: true, kind: 'office' },
-              ...parsed.branches_and_factories,
-            ],
-          };
-          delete normalized.main_office;
-          delete normalized.branches_and_factories;
-        }
-        if (!Array.isArray(normalized.locations)) throw new Error('bad');
-        onUpdateCfg({
-          ...structuredClone(DEFAULT_CONFIG),
-          ...normalized,
-          employee: { ...DEFAULT_CONFIG.employee, ...(normalized.employee || {}) },
-          home: { ...DEFAULT_CONFIG.home, ...(normalized.home || {}) },
-          thresholds: { ...DEFAULT_CONFIG.thresholds, ...(normalized.thresholds || {}) },
-          report_options: { ...DEFAULT_CONFIG.report_options, ...(normalized.report_options || {}) },
-        });
-        onToast('تم استيراد الإعدادات بنجاح');
-      } catch {
-        onToast('ملف الإعدادات غير صالح', 'error');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+    if (backupPass.length < 8) {
+      onToast('اكتب كلمة مرور النسخة الاحتياطية أولًا ثم اختر الملف', 'error');
+      e.target.value = '';
+      return;
+    }
+    setSecBusy(true);
+    try {
+      const text = await file.text();
+      await onImportEncryptedBackup(text, backupPass);
+      setBackupPass('');
+      setShowBackupBox(false);
+    } catch (err) {
+      onToast(err?.message || 'تعذر فك تشفير النسخة الاحتياطية', 'error');
+    } finally {
+      setSecBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteAccountSubmit = async (e) => {
+    e.preventDefault();
+    if (!deletePass) return;
+    if (!window.confirm('تحذير نهائي: سيتم حذف حسابك وملف الـ Timeline المشفّر وكل تعديلاتك نهائيًا من هذا الجهاز. هل أنت متأكد؟')) {
+      return;
+    }
+    setSecBusy(true);
+    try {
+      await onDeleteAccount(deletePass);
+    } catch (err) {
+      onToast(err?.message || 'تعذر حذف الحساب', 'error');
+      setSecBusy(false);
+    }
   };
 
   const holidaysSorted = Object.entries(cfg.official_holidays || {}).sort((a, b) => a[0].localeCompare(b[0]));
@@ -342,8 +399,8 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
             <UserCheck className="w-4 h-4" />
             بيانات الموظف والمقر الرئيسي
           </h3>
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
-            لكل موظف ملفه الخاص
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 font-mono">
+            @{account?.displayUsername}
           </span>
         </div>
 
@@ -422,18 +479,172 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </div>
       </section>
 
-      {/* 2. Team Config Share */}
-      <section className="bg-gradient-to-l from-navy/5 to-sky-50 rounded-2xl border border-sky-200 p-4 space-y-2.5">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
-              <Share2 className="w-4 h-4 text-sky-700" />
-              مشاركة قائمة الفروع مع باقي الفريق
-            </h3>
-            <p className="text-[11px] text-slate-600 mt-0.5">
-              لو أضفت فرعًا جديدًا أو عدّلت المسافة المسموحة، اضغط هنا لإرسال رابط تحديث واحد لباقي الموظفين على واتساب (يُشارك الفروع والعطلات فقط — بدون اسمك أو منزلك أو إجازاتك).
-            </p>
+      {/* 2. Security & Encryption Card */}
+      <section className="bg-white rounded-2xl border-2 border-emerald-200 p-4 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-bold text-emerald-900 flex items-center gap-2 text-sm">
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            الأمان وتشفير بيانات الـ JSON
+          </h3>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+            AES-256-GCM نشط
+          </span>
+        </div>
+
+        <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-2.5 text-[11px] text-emerald-900 space-y-1">
+          <div>• ملف الـ Timeline والإعدادات محفوظان <strong>مشفّرين بالكامل</strong> داخل خزنة مستقلة لحسابك فقط.</div>
+          <div>• سياسة CSP تمنع أي كود من إرسال بياناتك لأي سيرفر خارجي (`connect-src &apos;self&apos;`).</div>
+        </div>
+
+        {/* Auto-lock selector */}
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-bold text-slate-600">القفل التلقائي عند عدم الاستخدام</label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[5, 15, 30].map((min) => {
+              const active = (account?.autoLockMin ?? 15) === min;
+              return (
+                <button
+                  key={min}
+                  type="button"
+                  onClick={() => onUpdateAutoLock(min)}
+                  className={`py-1.5 rounded-xl text-xs font-bold border transition ${
+                    active ? 'bg-navy text-white border-navy' : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {min} دقائق
+                </button>
+              );
+            })}
           </div>
+        </div>
+
+        {/* Quick Security Buttons */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPassForm((v) => !v)}
+            className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5"
+          >
+            <KeyRound className="w-4 h-4 text-navy" />
+            تغيير كلمة المرور
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBackupBox((v) => !v)}
+            className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5"
+          >
+            <Lock className="w-4 h-4 text-emerald-700" />
+            نسخة مشفّرة (.vault)
+          </button>
+        </div>
+
+        {/* Change Password Form */}
+        {showPassForm && (
+          <form onSubmit={handlePasswordSubmit} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+            <div className="text-xs font-extrabold text-navy">إعادة تشفير الخزنة بكلمة مرور جديدة</div>
+            <input
+              type="password"
+              required
+              value={curPass}
+              onChange={(e) => setCurPass(e.target.value)}
+              placeholder="كلمة المرور الحالية"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+              placeholder="كلمة المرور الجديدة (8 أحرف على الأقل)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+            />
+            <input
+              type="password"
+              required
+              value={confirmNewPass}
+              onChange={(e) => setConfirmNewPass(e.target.value)}
+              placeholder="تأكيد كلمة المرور الجديدة"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+            />
+            <button
+              type="submit"
+              disabled={secBusy}
+              className="w-full py-2 rounded-xl bg-navy text-white text-xs font-bold disabled:opacity-50"
+            >
+              {secBusy ? 'جاري إعادة التشفير...' : 'حفظ كلمة المرور الجديدة'}
+            </button>
+          </form>
+        )}
+
+        {/* Encrypted Portable Backup */}
+        {showBackupBox && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+            <div className="text-xs font-extrabold text-navy">نسخ واستعادة خزنتك بملف مشفّر AES-256</div>
+            <p className="text-[11px] text-slate-500">
+              تُحمى النسخة الاحتياطية بكلمة مرور ولا يمكن قراءتها بدونها حتى لو نُقلت لجهاز آخر.
+            </p>
+            <input
+              type="password"
+              value={backupPass}
+              onChange={(e) => setBackupPass(e.target.value)}
+              placeholder="كلمة مرور النسخة المشفّرة (8 أحرف على الأقل)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={secBusy}
+                onClick={handleExportVaultClick}
+                className="py-2 px-3 rounded-xl bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                تصدير مشفّر
+              </button>
+              <label className="py-2 px-3 rounded-xl bg-navy text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                استعادة مشفّرة
+                <input type="file" accept=".json,.vault" onChange={handleImportVaultFile} className="hidden" disabled={secBusy} />
+              </label>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={onLockNow}
+            className="flex-1 py-2 px-3 rounded-xl bg-navy/10 hover:bg-navy/15 text-navy font-bold text-xs flex items-center justify-center gap-1"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            قفل الخزنة والخروج الآن
+          </button>
+          {compactTimeline && (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm('هل تريد مسح بيانات المخطط الزمني المحفوظة من خزنتك؟')) {
+                  onWipeTimeline();
+                }
+              }}
+              className="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold text-xs"
+            >
+              مسح الـ JSON فقط
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Team Config Share */}
+      <section className="bg-gradient-to-l from-navy/5 to-sky-50 rounded-2xl border border-sky-200 p-4 space-y-2.5">
+        <div>
+          <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
+            <Share2 className="w-4 h-4 text-sky-700" />
+            مشاركة قائمة الفروع مع باقي الفريق
+          </h3>
+          <p className="text-[11px] text-slate-600 mt-0.5">
+            يُشارك الفروع والإحداثيات والمسافات والعطلات فقط — بدون اسمك أو منزلك أو ملف الـ JSON الخاص بك.
+          </p>
         </div>
         <button
           type="button"
@@ -445,7 +656,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </button>
       </section>
 
-      {/* 3. Branches & Radius Manager */}
+      {/* 4. Branches & Radius Manager */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
@@ -676,7 +887,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </form>
       </section>
 
-      {/* 4. Thresholds & Comp-off */}
+      {/* 5. Thresholds & Comp-off */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
         <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
           <Sliders className="w-4 h-4" />
@@ -735,7 +946,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </label>
       </section>
 
-      {/* 5. Personal Home & Private Exclusions (Local Only) */}
+      {/* 6. Personal Home & Private Exclusions (Encrypted Local Only) */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
@@ -744,11 +955,11 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
           </h3>
           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
             <Shield className="w-3 h-3" />
-            محلي فقط
+            مشفّر محليًا
           </span>
         </div>
         <p className="text-[11px] text-slate-500">
-          تُحفظ هذه المواقع على جهازك فقط لاستبعادها من حساب العمل ولا تظهر أبدًا في ملف الـ HR ولا عند مشاركة رابط الفريق.
+          تُحفظ هذه المواقع مشفّرة داخل خزنة حسابك فقط ولا تظهر أبدًا في ملف الـ HR ولا عند مشاركة رابط الفريق.
         </p>
 
         <label className="flex items-center justify-between bg-slate-50 rounded-xl p-3 border border-slate-200 cursor-pointer gap-2">
@@ -756,7 +967,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
             <div className="text-xs font-bold text-slate-700">التعرّف تلقائيًا على موقع المنزل من المخطط الزمني</div>
             {compactTimeline?.detectedHome && (
               <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-                تم اكتشاف موقع المنزل تلقائيًا من ملفك ✓
+                تم اكتشاف موقع المنزل تلقائيًا وتشفيره ✓
               </div>
             )}
           </div>
@@ -790,7 +1001,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
                 captureGps((lat, lon) => {
                   setManualHomeCoords(`${lat}, ${lon}`);
                   onUpdateCfg({ ...cfg, home: { ...(cfg.home || {}), lat, lon } });
-                  onToast('تم حفظ موقعك الحالي كموقع المنزل (محلي فقط)');
+                  onToast('تم حفظ موقعك الحالي كموقع المنزل (مشفّر داخل خزنتك)');
                 })
               }
               className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold shrink-0"
@@ -857,7 +1068,7 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </div>
       </section>
 
-      {/* 6. Official Holidays */}
+      {/* 7. Official Holidays */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
         <h3 className="font-bold text-navy flex items-center gap-2 text-sm">
           <Calendar className="w-4 h-4" />
@@ -896,34 +1107,56 @@ export default function SettingsTab({ cfg, compactTimeline, onUpdateCfg, onToast
         </form>
       </section>
 
-      {/* 7. Backup / Restore / Reset */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={exportSettings}
-          className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-200"
-        >
-          <Download className="w-4 h-4" />
-          نسخ احتياطي
-        </button>
-        <label className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-200 cursor-pointer">
-          <Upload className="w-4 h-4" />
-          استعادة إعدادات
-          <input type="file" accept=".json" onChange={importSettings} className="hidden" />
-        </label>
+      {/* 8. Reset & Danger Zone */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-2.5">
         <button
           type="button"
           onClick={() => {
-            if (window.confirm('هل تريد استعادة الإعدادات الافتراضية؟')) {
-              onUpdateCfg(structuredClone(DEFAULT_CONFIG));
-              onToast('تمت استعادة الإعدادات الافتراضية');
+            if (window.confirm('هل تريد استعادة الفروع والإعدادات الافتراضية؟ (سيبقى حسابك وبيانات الموظف محفوظة)')) {
+              onUpdateCfg({
+                ...structuredClone(DEFAULT_CONFIG),
+                employee: cfg.employee,
+              });
+              onToast('تمت استعادة الإعدادات الافتراضية للفروع');
             }
           }}
-          className="w-full py-2.5 px-3 rounded-xl border border-red-200 text-red-700 bg-red-50 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-red-100"
+          className="w-full py-2.5 px-3 rounded-xl border border-slate-300 text-slate-700 bg-slate-50 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-100"
         >
           <RotateCcw className="w-4 h-4" />
-          استعادة الإعدادات الافتراضية
+          استعادة قائمة الفروع الافتراضية
         </button>
+
+        <button
+          type="button"
+          onClick={() => setShowDeleteBox((v) => !v)}
+          className="w-full py-2.5 px-3 rounded-xl border border-red-200 text-red-700 bg-red-50 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-red-100"
+        >
+          <AlertTriangle className="w-4 h-4" />
+          حذف حسابي ومسح جميع بياناتي نهائيًا
+        </button>
+
+        {showDeleteBox && (
+          <form onSubmit={handleDeleteAccountSubmit} className="bg-red-50 border border-red-200 rounded-xl p-3 space-y-2">
+            <div className="text-[11px] font-bold text-red-900">
+              أدخل كلمة مرور حسابك لتأكيد حذف الخزنة وجميع بيانات الـ JSON نهائيًا من هذا الجهاز:
+            </div>
+            <input
+              type="password"
+              required
+              value={deletePass}
+              onChange={(e) => setDeletePass(e.target.value)}
+              placeholder="كلمة مرور الحساب"
+              className="w-full px-3 py-2 rounded-xl border border-red-200 bg-white text-xs"
+            />
+            <button
+              type="submit"
+              disabled={secBusy}
+              className="w-full py-2 rounded-xl bg-red-600 text-white text-xs font-bold disabled:opacity-50"
+            >
+              تأكيد الحذف النهائي
+            </button>
+          </form>
+        )}
       </section>
     </div>
   );
